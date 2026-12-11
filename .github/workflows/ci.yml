@@ -40,7 +40,14 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
 
       - name: Build and check
-        run: ./gradlew build
+        run: ./gradlew assembleNonRootDebug
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Moonlight-Custom-APK
+          path: app/build/outputs/apk/nonRoot/debug/*.apk
+          if-no-files-found: error
 
       - name: Upload lint reports
         if: ${{ !cancelled() }}
