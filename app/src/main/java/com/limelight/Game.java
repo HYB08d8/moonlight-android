@@ -93,6 +93,41 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
     private int lastButtonState = 0;
+    private boolean volumeLeftHeld, volumeRightHeld;
+    private RemoteInputOverlay remoteInputOverlay;
+
+    private boolean volumeMouseEnabled() {
+        return getSharedPreferences("RemoteInput", MODE_PRIVATE).getBoolean("volumeMouse", true);
+    }
+
+    private void releaseRemoteInput() {
+        if (remoteInputOverlay != null) remoteInputOverlay.releaseAll();
+        if (conn != null && connected) {
+            if (volumeLeftHeld) conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+            if (volumeRightHeld) conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+        }
+        volumeLeftHeld = volumeRightHeld = false;
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        boolean left = code == KeyEvent.KEYCODE_VOLUME_UP;
+        if ((left || code == KeyEvent.KEYCODE_VOLUME_DOWN) && connected && conn != null && volumeMouseEnabled()) {
+            byte button = left ? MouseButtonPacket.BUTTON_LEFT : MouseButtonPacket.BUTTON_RIGHT;
+            boolean held = left ? volumeLeftHeld : volumeRightHeld;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && !held && event.getRepeatCount() == 0) {
+                conn.sendMouseButtonDown(button);
+                if (left) volumeLeftHeld = true; else volumeRightHeld = true;
+            } else if (event.getAction() == KeyEvent.ACTION_UP && held) {
+                conn.sendMouseButtonUp(button);
+                if (left) volumeLeftHeld = false; else volumeRightHeld = false;
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
 
     // Only 2 touches are supported
     private final TouchContext[] touchContextMap = new TouchContext[2];
@@ -741,6 +776,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) releaseRemoteInput();
 
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
@@ -1062,6 +1098,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onPause() {
+        releaseRemoteInput();
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -2227,6 +2264,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void stopConnection() {
         if (connecting || connected) {
+            releaseRemoteInput();
             connecting = connected = false;
             updatePipAutoEnter();
 
@@ -2413,6 +2451,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 connected = true;
                 connecting = false;
+                if (remoteInputOverlay == null) {
+                    remoteInputOverlay = new RemoteInputOverlay(Game.this, (FrameLayout) streamView.getParent(),
+                            (key, down) -> { if (connected) keyboardEvent(down, (short) key); },
+                            () -> releaseRemoteInput());
+                }
                 updatePipAutoEnter();
 
                 // Hide the mouse cursor now after a short delay.
