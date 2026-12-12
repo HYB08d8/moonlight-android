@@ -812,6 +812,21 @@ final class RemoteInputOverlay {
             }
         }
     }
+    // Fix only the supplied Xbox preset D-pad if it still has the old WASD mapping.
+    private String migrateXboxDpad(String raw) throws JSONException {
+        if(raw==null)return null;
+        JSONArray rows=new JSONArray(raw);
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(!"joystick_736ec84b-0841-4f13-9db0-89481243f3c2".equals(row.optString("id"))||!"cross".equals(row.optString("type")))continue;
+            JSONArray dirs=row.optJSONArray("directions");
+            if(dirs!=null&&dirs.length()==4&&"W".equals(dirs.optString(0))&&"A".equals(dirs.optString(1))&&"S".equals(dirs.optString(2))&&"D".equals(dirs.optString(3))){
+                row.put("directions",new JSONArray(java.util.Arrays.asList("Xbox Up","Xbox Left","Xbox Down","Xbox Right")));
+                return rows.toString();
+            }
+        }
+        return raw;
+    }
     private void initTemplates(){
         activeTemplate=prefs.getString(ACTIVE_TEMPLATE,"default-desktop");
         try{
@@ -844,6 +859,22 @@ final class RemoteInputOverlay {
                 }
                 ed.putBoolean("presetEditNormalized15",true).apply();
             }catch(JSONException e){throw new IllegalStateException(e);}
+        }
+        if(!prefs.getBoolean("xboxDpadCorrected16",false)){
+            try{
+                JSONObject xbox=findTemplate("default-xbox");
+                if(xbox!=null){
+                    JSONObject settings=xbox.getJSONObject("settings");
+                    String raw=settings.optString("shortcutModels5",null),fixed=migrateXboxDpad(raw);
+                    if(fixed!=null&&!fixed.equals(raw))settings.put("shortcutModels5",fixed);
+                }
+                SharedPreferences.Editor ed=prefs.edit();
+                if("default-xbox".equals(activeTemplate)){
+                    String raw=prefs.getString("shortcutModels5",null),fixed=migrateXboxDpad(raw);
+                    if(fixed!=null&&!fixed.equals(raw))ed.putString("shortcutModels5",fixed);
+                }
+                ed.putBoolean("xboxDpadCorrected16",true).apply();
+            }catch(JSONException e){android.util.Log.w("RemoteInput","Unable to migrate Xbox D-pad",e);}
         }
         persistTemplates();
     }
@@ -1054,7 +1085,8 @@ final class RemoteInputOverlay {
                 presets.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->preset(p));}
             body.addView(presets);
             LinearLayout xboxPresets=new LinearLayout(game);
-            for(int i=0;i<2;i++){final int p=i+4;Button b=new Button(game);b.setText(i==0?"Xbox LS":"Xbox RS");xboxPresets.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->preset(p));}
+            String[] xboxNames={"Xbox LS","Xbox RS","Xbox D-pad"};
+            for(int i=0;i<xboxNames.length;i++){final int p=i+4;Button b=new Button(game);b.setText(xboxNames[i]);b.setTextSize(11);b.setPadding(0,0,0,0);xboxPresets.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->preset(p));}
             body.addView(xboxPresets);
             String[] titles={"↑ Up","← Left","↓ Down","→ Right"};
             for(int i=0;i<4;i++)dirs[i]=new DirectionEditor(body,titles[i],model.directions[i]);
@@ -1071,9 +1103,11 @@ final class RemoteInputOverlay {
         void preset(int p){
             String[][] all={{"W","A","S","D"},{"Up","Left","Down","Right"},
                 {"Mouse up","Mouse left","Mouse down","Mouse right"},{"Wheel up","Wheel left","Wheel down","Wheel right"},
-                {"Xbox LS Up","Xbox LS Left","Xbox LS Down","Xbox LS Right"},{"Xbox RS Up","Xbox RS Left","Xbox RS Down","Xbox RS Right"}};
+                {"Xbox LS Up","Xbox LS Left","Xbox LS Down","Xbox LS Right"},{"Xbox RS Up","Xbox RS Left","Xbox RS Down","Xbox RS Right"},
+                {"Xbox Up","Xbox Left","Xbox Down","Xbox Right"}};
             for(int i=0;i<4;i++){dirs[i].actions.clear();dirs[i].actions.add(all[p][i]);dirs[i].refresh();}
-            if(p>=4){type.check((Integer)type.getTag());tap.setChecked(true);center.actions.clear();center.actions.add(p==4?"Xbox L3":"Xbox R3");center.refresh();}
+            if(p==4||p==5){type.check((Integer)type.getTag());tap.setChecked(true);center.actions.clear();center.actions.add(p==4?"Xbox L3":"Xbox R3");center.refresh();}
+            else if(p==6){int roundId=(Integer)type.getTag();for(int i=0;i<type.getChildCount();i++)if(type.getChildAt(i).getId()!=roundId){type.check(type.getChildAt(i).getId());break;}tap.setChecked(false);center.actions.clear();center.refresh();}
         }
         boolean commit(Shortcut m){
             m.type=type.getCheckedRadioButtonId()==(Integer)type.getTag()?"round":"cross";
