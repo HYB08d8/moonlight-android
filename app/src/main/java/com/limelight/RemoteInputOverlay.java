@@ -129,21 +129,56 @@ final class RemoteInputOverlay {
         if(hideable)controls.add(v);
         bindControl(v,action,keys);applyStyle(v);v.post(()->restore(v));
     }
-    private void restore(View v) {
+    // Anchor is a screen point and the matching point on the control.
+    // Store offsets and sizes in density-independent units so edge margins survive
+    // a change of resolution, density or aspect ratio. Legacy positions migrate once.
+    private static final String[] ANCHOR_NAMES={"Top left","Top","Top right","Left","Right","Bottom left","Bottom","Bottom right"};
+    private static final String[] ANCHOR_ICONS={"↖","↑","↗","←","→","↙","↓","↘"};
+    private static final float[] ANCHOR_X={0,.5f,1,0,1,0,.5f,1},ANCHOR_Y={0,0,0,.5f,.5f,1,1,1};
+    private float density(){return game.getResources().getDisplayMetrics().density;}
+    private String anchorKey(Position p){return "anchor11_"+p.id+"_";}
+    private int nearestAnchor(float x,float y,int w,int h){
+        float fx=clamp(x/Math.max(1,layer.getWidth()-w),0,1),fy=clamp(y/Math.max(1,layer.getHeight()-h),0,1);
+        int best=0;float score=Float.MAX_VALUE;
+        for(int i=0;i<8;i++){float dx=fx-ANCHOR_X[i],dy=fy-ANCHOR_Y[i],d=dx*dx+dy*dy;if(d<score){best=i;score=d;}}
+        return best;
+    }
+    private int anchorOf(View v){
         Position p=(Position)v.getTag();
-        int w=Math.min(v.getLayoutParams().width,layer.getWidth()),h=Math.min(v.getLayoutParams().height,layer.getHeight());
+        return Math.max(0,Math.min(7,prefs.getInt(anchorKey(p)+"point",nearestAnchor(v.getX(),v.getY(),v.getLayoutParams().width,v.getLayoutParams().height))));
+    }
+    private float anchorBaseX(int a,int w){return ANCHOR_X[a]*Math.max(0,layer.getWidth()-w);}
+    private float anchorBaseY(int a,int h){return ANCHOR_Y[a]*Math.max(0,layer.getHeight()-h);}
+    private void restore(View v) {
+        if(v.getParent()!=layer)return;
+        Position p=(Position)v.getTag();String k=anchorKey(p);
+        int rawW=prefs.contains(k+"w")?dp(prefs.getFloat(k+"w",p.width/density())):prefs.getInt("size3_"+p.id+"w",p.width);
+        int rawH=prefs.contains(k+"h")?dp(prefs.getFloat(k+"h",p.height/density())):prefs.getInt("size3_"+p.id+"h",p.height);
+        int w=Math.min(Math.max(1,rawW),layer.getWidth()),h=Math.min(Math.max(1,rawH),layer.getHeight());
         if(w<=0||h<=0)return;
         if(v.getLayoutParams().width!=w||v.getLayoutParams().height!=h){
             v.getLayoutParams().width=w;v.getLayoutParams().height=h;v.requestLayout();
         }
-        v.setX(clamp(prefs.getFloat("pos2_"+p.id+"x",p.x),0,1)*Math.max(0,layer.getWidth()-w));
-        v.setY(clamp(prefs.getFloat("pos2_"+p.id+"y",p.y),0,1)*Math.max(0,layer.getHeight()-h));
-        if(findShortcut(p.id)!=null&&!prefs.contains("pos2_"+p.id+"x"))save(v);
+        if(prefs.contains(k+"point")){
+            int a=anchorOf(v);
+            v.setX(clamp(anchorBaseX(a,w)+prefs.getFloat(k+"x",0)*density(),0,layer.getWidth()-w));
+            v.setY(clamp(anchorBaseY(a,h)+prefs.getFloat(k+"y",0)*density(),0,layer.getHeight()-h));
+        }else{
+            v.setX(clamp(prefs.getFloat("pos2_"+p.id+"x",p.x),0,1)*Math.max(0,layer.getWidth()-w));
+            v.setY(clamp(prefs.getFloat("pos2_"+p.id+"y",p.y),0,1)*Math.max(0,layer.getHeight()-h));
+            int a=nearestAnchor(v.getX(),v.getY(),w,h);
+            prefs.edit().putInt(k+"point",a).putFloat(k+"w",rawW/density()).putFloat(k+"h",rawH/density()).apply();
+            save(v);
+        }
     }
     private void save(View v) {
-        Position p=(Position)v.getTag();
-        prefs.edit().putFloat("pos2_"+p.id+"x",v.getX()/Math.max(1,layer.getWidth()-v.getLayoutParams().width))
-                .putFloat("pos2_"+p.id+"y",v.getY()/Math.max(1,layer.getHeight()-v.getLayoutParams().height)).apply();
+        Position p=(Position)v.getTag();String k=anchorKey(p);
+        int w=v.getLayoutParams().width,h=v.getLayoutParams().height,a=anchorOf(v);
+        prefs.edit().putInt(k+"point",a)
+            .putFloat(k+"x",(v.getX()-anchorBaseX(a,w))/density())
+            .putFloat(k+"y",(v.getY()-anchorBaseY(a,h))/density())
+            .putFloat("pos2_"+p.id+"x",v.getX()/Math.max(1,layer.getWidth()-w))
+            .putFloat("pos2_"+p.id+"y",v.getY()/Math.max(1,layer.getHeight()-h)).apply();
     }
     private void restoreAll() {
         if(layer.getWidth()==0||layer.getHeight()==0)return;
@@ -159,7 +194,8 @@ final class RemoteInputOverlay {
         v.getLayoutParams().width=iw;v.getLayoutParams().height=ih;v.requestLayout();
         move(v,v.getX(),v.getY());
         Position p=(Position)v.getTag();
-        prefs.edit().putInt("size3_"+p.id+"w",iw).putInt("size3_"+p.id+"h",ih).apply();
+        prefs.edit().putInt("size3_"+p.id+"w",iw).putInt("size3_"+p.id+"h",ih)
+            .putFloat(anchorKey(p)+"w",iw/density()).putFloat(anchorKey(p)+"h",ih/density()).apply();
         save(v);
     }
     private int globalAlpha(){return Math.round(clamp(prefs.getFloat("shortcutAlpha",.85f),0,1)*255);}
@@ -244,33 +280,96 @@ final class RemoteInputOverlay {
         parent.addView(row);return bar;
     }
     private ScrollView scroll(LinearLayout body){ScrollView s=new ScrollView(game);s.setFillViewport(false);s.addView(body);return s;}
+    private final class AnchorEditor {
+        int selected;
+        final EditText offsetX,offsetY;
+        final SeekBar width,height;
+        final Button[] buttons=new Button[8];
+        AnchorEditor(LinearLayout body,View v){
+            heading(body,"Anchor & layout");
+            selected=anchorOf(v);
+            for(int row=0;row<3;row++){
+                LinearLayout line=new LinearLayout(game);
+                for(int col=0;col<3;col++){
+                    int slot=row*3+col;
+                    if(slot==4){View blank=new View(game);line.addView(blank,new LinearLayout.LayoutParams(0,dp(40),1));continue;}
+                    final int a=slot<4?slot:slot-1;
+                    Button b=new Button(game);b.setAllCaps(false);b.setTextSize(12);b.setPadding(0,0,0,0);
+                    b.setText(ANCHOR_ICONS[a]+" "+ANCHOR_NAMES[a]);buttons[a]=b;
+                    line.addView(b,new LinearLayout.LayoutParams(0,dp(44),1));
+                    b.setOnClickListener(view->select(a));
+                }
+                body.addView(line);
+            }
+            TextView note=new TextView(game);note.setText("Offsets are in dp from the selected anchor. +X = right, +Y = down.");note.setTextSize(12);body.addView(note);
+            width=slider(body,"Width (dp)",Math.max(1,(int)(layer.getWidth()/density())),Math.round(v.getLayoutParams().width/density()));
+            height=slider(body,"Height (dp)",Math.max(1,(int)(layer.getHeight()/density())),Math.round(v.getLayoutParams().height/density()));
+            offsetX=offsetField(body,"Offset X (dp)",(v.getX()-anchorBaseX(selected,v.getLayoutParams().width))/density());
+            offsetY=offsetField(body,"Offset Y (dp)",(v.getY()-anchorBaseY(selected,v.getLayoutParams().height))/density());
+            refresh();
+        }
+        EditText offsetField(LinearLayout body,String name,float value){
+            LinearLayout row=new LinearLayout(game);row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title=new TextView(game);title.setText(name);title.setTextSize(13);row.addView(title,new LinearLayout.LayoutParams(dp(110),-2));
+            EditText field=new EditText(game);field.setSingleLine(true);field.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            field.setText(formatOffset(value));row.addView(field,new LinearLayout.LayoutParams(0,-2,1));body.addView(row);return field;
+        }
+        String formatOffset(float v){return String.format(java.util.Locale.ROOT,"%.1f",v);}
+        float value(EditText f){float n=Float.parseFloat(f.getText().toString().trim());if(Float.isNaN(n)||Float.isInfinite(n)||Math.abs(n)>100000)throw new NumberFormatException();return n;}
+        int w(){return Math.round(clamp(dp(Math.max(1,width.getProgress())),Math.min(dp(20),layer.getWidth()),layer.getWidth()));}
+        int h(){return Math.round(clamp(dp(Math.max(1,height.getProgress())),Math.min(dp(20),layer.getHeight()),layer.getHeight()));}
+        void refresh(){for(int i=0;i<8;i++){buttons[i].setSelected(i==selected);buttons[i].setAlpha(i==selected?1f:.65f);buttons[i].setText((i==selected?"✓ ":"")+ANCHOR_ICONS[i]+" "+ANCHOR_NAMES[i]);}}
+        void select(int a){
+            if(a==selected)return;
+            try{
+                float x=anchorBaseX(selected,w())+value(offsetX)*density();
+                float y=anchorBaseY(selected,h())+value(offsetY)*density();
+                selected=a;
+                offsetX.setText(formatOffset((x-anchorBaseX(a,w()))/density()));
+                offsetY.setText(formatOffset((y-anchorBaseY(a,h()))/density()));
+                refresh();
+            }catch(NumberFormatException e){Toast.makeText(game,"Enter valid offsets first",Toast.LENGTH_SHORT).show();}
+        }
+        boolean valid(){
+            try{value(offsetX);value(offsetY);return true;}
+            catch(NumberFormatException e){Toast.makeText(game,"Enter valid X and Y offsets",Toast.LENGTH_SHORT).show();return false;}
+        }
+        void apply(View v){
+            Position p=(Position)v.getTag();String k=anchorKey(p);
+            float x=value(offsetX),y=value(offsetY);
+            int w=w(),h=h();
+            v.getLayoutParams().width=w;v.getLayoutParams().height=h;v.requestLayout();
+            move(v,anchorBaseX(selected,w)+x*density(),anchorBaseY(selected,h)+y*density());
+            prefs.edit().putInt(k+"point",selected).putFloat(k+"x",x).putFloat(k+"y",y)
+                .putFloat(k+"w",w/density()).putFloat(k+"h",h/density())
+                .putInt("size3_"+p.id+"w",w).putInt("size3_"+p.id+"h",h)
+                .putFloat("pos2_"+p.id+"x",v.getX()/Math.max(1,layer.getWidth()-w))
+                .putFloat("pos2_"+p.id+"y",v.getY()/Math.max(1,layer.getHeight()-h)).apply();
+        }
+    }
     private void coordinateDialog(View v) {
         Position p=(Position)v.getTag();
         LinearLayout body=column();
         Shortcut model=findShortcut(p.id);
         FunctionEditor fn=model==null||model.isJoystick()?null:new FunctionEditor(body,model);
         JoystickEditor joy=model!=null&&model.isJoystick()?new JoystickEditor(body,model):null;
-        heading(body,"Position / size (px)");
-        SeekBar x=slider(body,"X",layer.getWidth(),Math.round(v.getX()));
-        SeekBar y=slider(body,"Y",layer.getHeight(),Math.round(v.getY()));
-        SeekBar h=slider(body,"Height",layer.getHeight(),v.getLayoutParams().height);
-        SeekBar w=slider(body,"Width",layer.getWidth(),v.getLayoutParams().width);
-        heading(body,"Color / opacity (0–255)");
+        AnchorEditor layoutEditor=new AnchorEditor(body,v);
+        heading(body,"Button color & opacity (0–255)");
         int rgb=buttonRgb(v);
         SeekBar red=slider(body,"R",255,Color.red(rgb)),green=slider(body,"G",255,Color.green(rgb)),blue=slider(body,"B",255,Color.blue(rgb));
-        CheckBox override=new CheckBox(game);override.setText("Individual alpha (override global)");override.setChecked(customAlpha(p));body.addView(override);
+        CheckBox override=new CheckBox(game);override.setText("Override global button alpha");override.setChecked(customAlpha(p));body.addView(override);
         SeekBar alpha=slider(body,"A",255,prefs.getInt("style4_"+p.id+"_a",255));
         alpha.setEnabled(override.isChecked());override.setOnCheckedChangeListener((box,checked)->alpha.setEnabled(checked));
-        heading(body,"Shape / outline");
+        heading(body,"Shape & outline");
         int savedRound=prefs.getInt(styleKey(v)+"roundness",-1);
         int defaultRound=Math.round(200f*dp(5)/Math.max(1,Math.min(v.getLayoutParams().width,v.getLayoutParams().height)));
-        SeekBar rounding=slider(body,"Roundness %",100,savedRound<0?defaultRound:savedRound);
+        SeekBar rounding=slider(body,"Corner radius %",100,savedRound<0?defaultRound:savedRound);
         CheckBox border=new CheckBox(game);border.setText("Enable outline");border.setChecked(outlineEnabled(v));body.addView(border);
         int borderRgb=prefs.getInt(styleKey(v)+"outlineRgb",Color.WHITE);
         SeekBar or=slider(body,"Outline R",255,Color.red(borderRgb)),og=slider(body,"Outline G",255,Color.green(borderRgb)),ob=slider(body,"Outline B",255,Color.blue(borderRgb));
-        CheckBox borderOverride=new CheckBox(game);borderOverride.setText("Individual outline alpha");borderOverride.setChecked(prefs.getBoolean(styleKey(v)+"outlineOverride",false));body.addView(borderOverride);
+        CheckBox borderOverride=new CheckBox(game);borderOverride.setText("Override global outline alpha");borderOverride.setChecked(prefs.getBoolean(styleKey(v)+"outlineOverride",false));body.addView(borderOverride);
         SeekBar oa=slider(body,"Outline A",255,prefs.getInt(styleKey(v)+"outlineA",255));
-        SeekBar ow=slider(body,"Stroke (dp)",12,prefs.getInt(styleKey(v)+"outlineWidth",2));
+        SeekBar ow=slider(body,"Outline width (dp)",12,prefs.getInt(styleKey(v)+"outlineWidth",2));
         Runnable enableBorder=()->{boolean on=border.isChecked();or.setEnabled(on);og.setEnabled(on);ob.setEnabled(on);ow.setEnabled(on);borderOverride.setEnabled(on);oa.setEnabled(on&&borderOverride.isChecked());};
         border.setOnCheckedChangeListener((b,c)->enableBorder.run());borderOverride.setOnCheckedChangeListener((b,c)->enableBorder.run());enableBorder.run();
         AlertDialog.Builder builder=new AlertDialog.Builder(game).setTitle(model!=null?model.caption():v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
@@ -278,9 +377,10 @@ final class RemoteInputOverlay {
         if(model!=null)builder.setNeutralButton("Delete",(d,i)->confirmDelete(model));
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+                if(!layoutEditor.valid())return;
                 if(fn!=null&&!fn.commit(model))return;
                 if(joy!=null&&!joy.commit(model))return;
-                resizeControl(v,w.getProgress(),h.getProgress());move(v,x.getProgress(),y.getProgress());save(v);
+                layoutEditor.apply(v);
                 prefs.edit().putInt("style4_"+p.id+"_rgb",Color.rgb(red.getProgress(),green.getProgress(),blue.getProgress()))
                     .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress())
                     .putInt(styleKey(v)+"roundness",rounding.getProgress()).putBoolean(styleKey(v)+"outline",border.isChecked())
@@ -572,7 +672,7 @@ final class RemoteInputOverlay {
             .setPositiveButton("Delete",(d,i)->{
                 release.run();shortcutModels.remove(m);saveShortcuts();
                 SharedPreferences.Editor ed=prefs.edit();
-                for(String k:prefs.getAll().keySet())if(k.equals("pos2_"+m.id+"x")||k.equals("pos2_"+m.id+"y")||k.equals("size3_"+m.id+"w")||k.equals("size3_"+m.id+"h")||k.startsWith("style4_"+m.id+"_"))ed.remove(k);
+                for(String k:prefs.getAll().keySet())if(k.equals("pos2_"+m.id+"x")||k.equals("pos2_"+m.id+"y")||k.equals("size3_"+m.id+"w")||k.equals("size3_"+m.id+"h")||k.startsWith("style4_"+m.id+"_")||k.startsWith("anchor11_"+m.id+"_"))ed.remove(k);
                 ed.apply();loadShortcuts();
             }).setNegativeButton("Cancel",null).show();
     }
@@ -581,23 +681,23 @@ final class RemoteInputOverlay {
         final EditText label;
         final TextView current;
         FunctionEditor(LinearLayout body,Shortcut model){
-            heading(body,"Button function");
+            heading(body,"Key mapping");
             for(String part:model.function.split("\\+"))if(!part.isEmpty())parts.add(part);
             label=new EditText(game);label.setSingleLine(true);label.setHint("Button label (optional)");label.setText(model.label);body.addView(label);
             current=new TextView(game);current.setPadding(0,dp(5),0,dp(5));body.addView(current);
             LinearLayout buttons=new LinearLayout(game);
-            Button add=new Button(game);add.setText("+ Key");buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));
-            Button remove=new Button(game);remove.setText("Remove last");buttons.addView(remove,new LinearLayout.LayoutParams(0,-2,1));
+            Button add=new Button(game);add.setText("Add key");buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));
+            Button remove=new Button(game);remove.setText("Remove last key");buttons.addView(remove,new LinearLayout.LayoutParams(0,-2,1));
             body.addView(buttons);
             add.setOnClickListener(v->chooseCategory());
             remove.setOnClickListener(v->{if(!parts.isEmpty())parts.remove(parts.size()-1);refresh();});
             refresh();
         }
-        void refresh(){current.setText(parts.isEmpty()?"No function selected":parts.size()==1&&templateAction(parts.get(0))?"Template: "+templateName(parts.get(0).substring(9)):android.text.TextUtils.join(" + ",parts));}
+        void refresh(){current.setText(parts.isEmpty()?"No keys assigned":parts.size()==1&&templateAction(parts.get(0))?"Template: "+templateName(parts.get(0).substring(9)):android.text.TextUtils.join(" + ",parts));}
         void chooseCategory(){
-            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Punctuation","App actions","Xbox buttons","Switch template"};
+            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Punctuation","App actions","Xbox buttons","Change Template"};
             new AlertDialog.Builder(game).setTitle("Add key").setItems(groups,(d,i)->{
-                if(i==7){pickTemplate("Switch to template",id->{parts.clear();parts.add("Template:"+id);refresh();});return;}
+                if(i==7){pickTemplate("Change Template",id->{parts.clear();parts.add("Template:"+id);refresh();});return;}
                 String[] keys;
                 switch(i){
                     case 0:keys="A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 0 1 2 3 4 5 6 7 8 9".split(" ");break;
@@ -640,7 +740,7 @@ final class RemoteInputOverlay {
     private boolean templatePref(String k){
         return k.equals("shortcutModels5")||k.equals("shortcuts")||k.equals("shortcutSize")||k.equals("shortcutAlpha")||
             k.equals("globalOutlineAlpha9")||k.equals("volumeMouse")||k.equals("koreanWinSpace")||
-            k.startsWith("pos2_")||k.startsWith("size3_")||k.startsWith("style4_")||k.startsWith("kb2_")||k.startsWith("kb4_");
+            k.startsWith("pos2_")||k.startsWith("size3_")||k.startsWith("style4_")||k.startsWith("kb2_")||k.startsWith("kb4_")||k.startsWith("anchor11_");
     }
     private JSONObject snapshot(String id,String name){
         JSONObject settings=new JSONObject(),out=new JSONObject();
@@ -703,7 +803,7 @@ final class RemoteInputOverlay {
             if(val instanceof Boolean)ed.putBoolean(k,(Boolean)val);
             else if(val instanceof String)ed.putString(k,(String)val);
             else if(val instanceof Number){
-                if(k.startsWith("pos2_")||k.startsWith("kb2_")||k.equals("shortcutAlpha"))ed.putFloat(k,((Number)val).floatValue());
+                if(k.startsWith("pos2_")||k.startsWith("kb2_")||k.equals("shortcutAlpha")||(k.startsWith("anchor11_")&&!k.endsWith("_point")))ed.putFloat(k,((Number)val).floatValue());
                 else ed.putInt(k,((Number)val).intValue());
             }
         }
@@ -747,6 +847,7 @@ final class RemoteInputOverlay {
             boolean bool=k.equals("volumeMouse")||k.equals("koreanWinSpace")||k.endsWith("_override")||k.endsWith("_outline")||k.endsWith("_outlineOverride");
             if(string?!(v instanceof String):bool?!(v instanceof Boolean):!(v instanceof Number))throw new JSONException("Invalid setting type: "+k);
             if(k.startsWith("size3_")&&((Number)v).intValue()<=0)throw new JSONException("Invalid size");
+            if(k.startsWith("anchor11_")){double n=((Number)v).doubleValue();if(!Double.isFinite(n)||Math.abs(n)>100000||(k.endsWith("_point")&&(n<0||n>7||n!=Math.rint(n)))||((k.endsWith("_w")||k.endsWith("_h"))&&n<=0))throw new JSONException("Invalid anchor setting");}
         }
         JSONArray rows=new JSONArray(set.getString("shortcutModels5"));if(rows.length()>500)throw new JSONException("Too many controls");
         HashSet<String> ids=new HashSet<>();
@@ -762,7 +863,7 @@ final class RemoteInputOverlay {
         android.content.ClipboardManager cb=(android.content.ClipboardManager)game.getSystemService(Context.CLIPBOARD_SERVICE);
         EditText input=new EditText(game);input.setMinLines(3);input.setMaxLines(8);input.setHint("Paste template JSON");
         if(cb.hasPrimaryClip()&&cb.getPrimaryClip()!=null&&cb.getPrimaryClip().getItemCount()>0)input.setText(cb.getPrimaryClip().getItemAt(0).coerceToText(game));
-        AlertDialog dlg=new AlertDialog.Builder(game).setTitle("Import template").setView(input).setPositiveButton("Import",null).setNegativeButton("Cancel",null).create();
+        AlertDialog dlg=new AlertDialog.Builder(game).setTitle("Paste Template").setView(input).setPositiveButton("Import",null).setNegativeButton("Cancel",null).create();
         dlg.setOnShowListener(d->dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             try{
                 JSONObject imported=validateTemplate(input.getText().toString().trim());dlg.dismiss();JSONObject old=findTemplate(imported.getString("id"));
@@ -777,14 +878,14 @@ final class RemoteInputOverlay {
     }
     private void templateMenu(){
         saveActiveTemplate();
-        String[] options={"Load template","Copy current template (JSON)","Paste / import template","Save current as new template","Rename template","Delete template"};
+        String[] options={"Change Template","Copy Template","Paste Template","Duplicate Template","Rename Template","Delete Template"};
         new AlertDialog.Builder(game).setTitle("Templates — "+templateName(activeTemplate)).setItems(options,(d,i)->{
-            if(i==0)pickTemplate("Load template",this::switchTemplate);
+            if(i==0)pickTemplate("Change Template",this::switchTemplate);
             else if(i==1)copyTemplate();
             else if(i==2)pasteTemplate();
-            else if(i==3)nameTemplate("New template name","",name->{saveActiveTemplate();String id=UUID.randomUUID().toString();templates.add(snapshot(id,name));activeTemplate=id;persistTemplates();});
-            else if(i==4)pickTemplate("Rename template",id->nameTemplate("Rename",templateName(id),name->{try{findTemplate(id).put("name",name);persistTemplates();loadShortcuts();}catch(JSONException e){throw new IllegalStateException(e);}}));
-            else if(i==5)pickTemplate("Delete template",id->{
+            else if(i==3)nameTemplate("New Template Name","",name->{saveActiveTemplate();String id=UUID.randomUUID().toString();templates.add(snapshot(id,name));activeTemplate=id;persistTemplates();});
+            else if(i==4)pickTemplate("Rename Template",id->nameTemplate("Rename",templateName(id),name->{try{findTemplate(id).put("name",name);persistTemplates();loadShortcuts();}catch(JSONException e){throw new IllegalStateException(e);}}));
+            else if(i==5)pickTemplate("Delete Template",id->{
                 if(templates.size()<=1){Toast.makeText(game,"Keep at least one template",Toast.LENGTH_SHORT).show();return;}
                 new AlertDialog.Builder(game).setTitle("Delete "+templateName(id)+"?").setMessage("Buttons targeting this ID will no longer work.").setPositiveButton("Delete",(a,b)->{
                     if(id.equals(activeTemplate)){JSONObject next=null;for(JSONObject t:templates)if(!id.equals(t.optString("id"))){next=t;break;}templates.remove(findTemplate(id));applyTemplate(next);}
@@ -795,31 +896,28 @@ final class RemoteInputOverlay {
     }
     private void menu() {
         release.run();
-        String[] options={"Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            "Add button", "Global opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity","Add joystick","Add joystick zone","Templates: "+templateName(activeTemplate)};
-        new AlertDialog.Builder(game).setTitle("Remote input").setItems(options,(d,i)->{
-            if(i==0)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
-            else if(i==1){
-                addShortcut();
-            }else if(i==2){
-                LinearLayout body=column();
-                SeekBar alpha=slider(body,"Global A",255,globalAlpha());
-                SeekBar outlineAlpha=slider(body,"Outline A",255,globalOutlineAlpha());
-                new AlertDialog.Builder(game).setTitle("Global controls").setView(body).setPositiveButton("Save",(a,b)->{
-                    prefs.edit().putFloat("shortcutAlpha",alpha.getProgress()/255f).putInt("globalOutlineAlpha9",outlineAlpha.getProgress()).apply();
-                    loadShortcuts();applyAllStyles();
-                }).setNegativeButton("Cancel",null).show();
-            }else if(i==3){
-                SharedPreferences.Editor ed=prefs.edit();
-                for(String k:prefs.getAll().keySet())if(k.startsWith("pos2_")||k.startsWith("kb2_")||k.startsWith("size3_"))ed.remove(k);
-                ed.apply();
-                ArrayList<View> all=new ArrayList<>(controls);all.add(eye);
-                for(View v:all){Position p=(Position)v.getTag();v.getLayoutParams().width=p.width;v.getLayoutParams().height=p.height;v.requestLayout();}
-                loadShortcuts();restoreAll();
-            }else if(i==4)prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();
-            else if(i==5)keyboardOpacityDialog();
-            else if(i==6||i==7)addJoystick(i==7);
-            else templateMenu();
+        String[] options={"Templates: "+templateName(activeTemplate),"Add button","Add joystick","Add joystick zone",
+            "Global opacity","Keyboard opacity","Volume buttons as mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
+            "Korean input switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt")};
+        new AlertDialog.Builder(game).setTitle("Remote input settings").setItems(options,(d,i)->{
+            switch(i){
+                case 0:templateMenu();break;
+                case 1:addShortcut();break;
+                case 2:addJoystick(false);break;
+                case 3:addJoystick(true);break;
+                case 4:{
+                    LinearLayout body=column();
+                    SeekBar alpha=slider(body,"Button alpha",255,globalAlpha());
+                    SeekBar outlineAlpha=slider(body,"Outline alpha",255,globalOutlineAlpha());
+                    new AlertDialog.Builder(game).setTitle("Global opacity").setView(body).setPositiveButton("Save",(a,b)->{
+                        prefs.edit().putFloat("shortcutAlpha",alpha.getProgress()/255f).putInt("globalOutlineAlpha9",outlineAlpha.getProgress()).apply();
+                        applyAllStyles();
+                    }).setNegativeButton("Cancel",null).show();break;
+                }
+                case 5:keyboardOpacityDialog();break;
+                case 6:prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();break;
+                case 7:prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();break;
+            }
         }).show();
     }
 
@@ -860,7 +958,7 @@ final class RemoteInputOverlay {
         void refresh(){button.setText(actions.isEmpty()?"None":android.text.TextUtils.join(" + ",actions));}
         String value(){return android.text.TextUtils.join("+",actions);}
         void editActions(){
-            String[] options={"Add action","Remove last","Clear"};
+            String[] options={"Add action","Remove last key","Clear mapping"};
             new AlertDialog.Builder(game).setTitle(title+": "+value()).setItems(options,(d,i)->{
                 if(i==0)pick();
                 else if(i==1){if(!actions.isEmpty())actions.remove(actions.size()-1);refresh();}
@@ -899,8 +997,8 @@ final class RemoteInputOverlay {
             round.setId(View.generateViewId());round.setText("Round");cross.setId(View.generateViewId());cross.setText("D-pad");
             type.addView(round);type.addView(cross);type.check(model.type.equals("round")?round.getId():cross.getId());body.addView(type);
             type.setTag(round.getId());
-            zone=new CheckBox(game);zone.setText("Floating joystick zone");zone.setChecked(model.zone);body.addView(zone);
-            zoneSize=slider(body,"Stick size (dp)",400,model.zoneStickSize);zoneSize.setEnabled(zone.isChecked());
+            zone=new CheckBox(game);zone.setText("Floating joystick (zone)");zone.setChecked(model.zone);body.addView(zone);
+            zoneSize=slider(body,"Joystick size (dp)",400,model.zoneStickSize);zoneSize.setEnabled(zone.isChecked());
             zone.setOnCheckedChangeListener((b,c)->zoneSize.setEnabled(c));
             label=new EditText(game);label.setSingleLine(true);label.setHint("Label (optional)");label.setText(model.label);body.addView(label);
             heading(body,"Direction mappings");
@@ -913,14 +1011,14 @@ final class RemoteInputOverlay {
             body.addView(xboxPresets);
             String[] titles={"↑ Up","← Left","↓ Down","→ Right"};
             for(int i=0;i<4;i++)dirs[i]=new DirectionEditor(body,titles[i],model.directions[i]);
-            tap=new CheckBox(game);tap.setText("Enable center tap");tap.setChecked(model.centerEnabled);body.addView(tap);
+            tap=new CheckBox(game);tap.setText("Center tap action");tap.setChecked(model.centerEnabled);body.addView(tap);
             center=new DirectionEditor(body,"Center",model.center);center.button.setEnabled(tap.isChecked());
             tap.setOnCheckedChangeListener((b,c)->center.button.setEnabled(c));
-            heading(body,"Dead zone (radius %)");
+            heading(body,"Joystick dead zone");
             deadzone=slider(body,"Dead zone %",90,model.deadzone);
-            heading(body,"Continuous input speed");
-            speed=slider(body,"Mouse / sec",3000,model.speed);
-            wheelSpeed=slider(body,"Wheel / sec",2400,model.wheelSpeed);
+            heading(body,"Mouse & scroll speed");
+            speed=slider(body,"Mouse (px/s)",3000,model.speed);
+            wheelSpeed=slider(body,"Scroll speed",2400,model.wheelSpeed);
         }
         void preset(int p){
             String[][] all={{"W","A","S","D"},{"Up","Left","Down","Right"},
