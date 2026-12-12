@@ -3,124 +3,194 @@ package com.limelight;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.EditText;
-import android.widget.ScrollView;
-import java.util.HashSet;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 
 final class RemoteInputOverlay {
     interface Sender { void send(int key, boolean down); }
     private final Game game;
-    private final FrameLayout root;
+    private final FrameLayout layer;
     private final Sender sender;
     private final Runnable release;
     private final SharedPreferences prefs;
-    private final HashSet<Integer> held = new HashSet<>();
-    private final ArrayList<TextView> shortcuts = new ArrayList<>();
-    private LinearLayout keyboard;
-    private boolean editing;
+    private final HashMap<Integer,Integer> held = new HashMap<>();
+    private final HashSet<Integer> locked = new HashSet<>();
+    private final ArrayList<View> controls = new ArrayList<>(), shortcuts = new ArrayList<>();
+    private final Keyboard keyboard;
+    private final View eye;
+    private TextView editButton, keyboardButton;
+    private boolean editing, hidden, keyboardOpen, caps;
     private int dp(float n) { return Math.round(n * game.getResources().getDisplayMetrics().density); }
+    private static float clamp(float n,float min,float max) { return Math.max(min,Math.min(Math.max(min,max),n)); }
+
     RemoteInputOverlay(Game game, FrameLayout root, Sender sender, Runnable release) {
-        this.game=game; this.root=root; this.sender=sender; this.release=release;
+        this.game=game; this.sender=sender; this.release=release;
         prefs=game.getSharedPreferences("RemoteInput", Context.MODE_PRIVATE);
-        TextView menu=button("Input");
-        FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(dp(65),dp(32),Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-        root.addView(menu,mp); menu.setOnClickListener(v->menu());
-        buildKeyboard();
+        layer=new FrameLayout(game);
+        layer.setClickable(false); layer.setFocusable(false); layer.setMotionEventSplittingEnabled(true);
+        root.addView(layer,new FrameLayout.LayoutParams(-1,-1));
+        keyboard=new Keyboard();
+        layer.addView(keyboard,new FrameLayout.LayoutParams(1,1,Gravity.TOP|Gravity.LEFT));
+        keyboard.setVisibility(View.GONE);
+        eye=new View(game) {
+            final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas c) {
+                float w=getWidth(),h=getHeight(),cx=w/2,cy=h/2;
+                p.setColor(0xcc222c37);p.setStyle(Paint.Style.FILL);
+                c.drawRoundRect(0,0,w,h,dp(6),dp(6),p);
+                p.setColor(Color.WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1.8f));
+                Path path=new Path();path.moveTo(w*.18f,cy);path.quadTo(cx,h*.13f,w*.82f,cy);
+                path.quadTo(cx,h*.87f,w*.18f,cy);path.close();c.drawPath(path,p);
+                c.drawCircle(cx,cy,h*.12f,p);
+                if(hidden)c.drawLine(w*.2f,h*.2f,w*.8f,h*.8f,p);
+            }
+        };
+        eye.setContentDescription("Show or hide remote controls");
+        addControl(eye,"eye",36,36,0,1,this::toggleHidden,null,false);
+        keyboardButton=button("⌨");
+        keyboardButton.setContentDescription("Toggle floating keyboard");
+        addControl(keyboardButton,"keyboardToggle",40,36,.08f,1,this::toggleKeyboard,null,true);
+        TextView settings=button("⚙");
+        settings.setContentDescription("Remote input settings");
+        addControl(settings,"settings",40,36,.98f,0,this::menu,null,true);
+        editButton=button("✥");
+        editButton.setContentDescription("Edit button positions");
+        addControl(editButton,"edit",40,36,.91f,0,()->setEditing(!editing),null,true);
         loadShortcuts();
+        layer.addOnLayoutChangeListener((v,l,t,right,b,ol,ot,or,ob)->{
+            if(right-l!=or-ol || b-t!=ob-ot)restoreAll();
+        });
+        layer.post(this::restoreAll);
     }
     private TextView button(String label) {
-        TextView v=new TextView(game); v.setText(label); v.setGravity(Gravity.CENTER);
-        v.setTextColor(Color.WHITE); v.setTextSize(12); v.setBackgroundColor(0xb52c3440);
-        v.setFocusable(false); return v;
+        TextView v=new TextView(game);v.setText(label);v.setGravity(Gravity.CENTER);
+        v.setTextColor(Color.WHITE);v.setTextSize(12);v.setFocusable(false);
+        v.setPadding(0,0,0,0);v.setSingleLine(true);
+        GradientDrawable bg=new GradientDrawable();bg.setColor(0xc52c3440);bg.setCornerRadius(dp(5));
+        v.setBackground(bg);return v;
     }
-    private void down(int key) { if(held.add(key)) sender.send(key,true); }
-    private void up(int key) { if(held.remove(key)) sender.send(key,false); }
-    void releaseAll() { for(int k:new ArrayList<>(held)) up(k); }
-    private void bind(TextView v,int[] keys, boolean movable, String id) {
-        v.setOnTouchListener(new View.OnTouchListener() {
-            float x,y,ox,oy; boolean pressed;
-            public boolean onTouch(View view, MotionEvent e) {
-                switch(e.getActionMasked()) {
+    private void down(int k) {
+        if(k==0)return;
+        int n=held.getOrDefault(k,0);held.put(k,n+1);if(n==0)sender.send(k,true);
+    }
+    private void up(int k) {
+        int n=held.getOrDefault(k,0);if(n<=0)return;
+        if(n==1){held.remove(k);sender.send(k,false);}else held.put(k,n-1);
+    }
+    private void toggleLock(int key) {
+        if(locked.remove(key))up(key);else{locked.add(key);down(key);}
+        keyboard.invalidate();
+    }
+    void releaseAll() {
+        for(int k:new ArrayList<>(held.keySet()))sender.send(k,false);
+        held.clear();locked.clear();keyboard.cancelPointers();keyboard.invalidate();
+    }
+    private static class Position {
+        final String id;final float x,y;
+        Position(String id,float x,float y){this.id=id;this.x=x;this.y=y;}
+    }
+    private void addControl(View v,String id,int width,int height,float x,float y,Runnable action,int[] keys,boolean hideable) {
+        v.setTag(new Position(id,x,y));
+        layer.addView(v,new FrameLayout.LayoutParams(dp(width),dp(height),Gravity.TOP|Gravity.LEFT));
+        if(hideable)controls.add(v);
+        bindControl(v,action,keys);v.post(()->restore(v));
+    }
+    private void restore(View v) {
+        Position p=(Position)v.getTag();
+        int w=v.getLayoutParams().width,h=v.getLayoutParams().height;
+        v.setX(clamp(prefs.getFloat("pos2_"+p.id+"x",p.x),0,1)*Math.max(0,layer.getWidth()-w));
+        v.setY(clamp(prefs.getFloat("pos2_"+p.id+"y",p.y),0,1)*Math.max(0,layer.getHeight()-h));
+    }
+    private void save(View v) {
+        Position p=(Position)v.getTag();
+        prefs.edit().putFloat("pos2_"+p.id+"x",v.getX()/Math.max(1,layer.getWidth()-v.getWidth()))
+                .putFloat("pos2_"+p.id+"y",v.getY()/Math.max(1,layer.getHeight()-v.getHeight())).apply();
+    }
+    private void restoreAll() {
+        if(layer.getWidth()==0||layer.getHeight()==0)return;
+        restore(eye);for(View v:controls)restore(v);keyboard.restore();
+    }
+    private void move(View v,float x,float y) {
+        v.setX(clamp(x,0,layer.getWidth()-v.getWidth()));
+        v.setY(clamp(y,0,layer.getHeight()-v.getHeight()));
+    }
+    private void coordinateDialog(View v) {
+        EditText input=new EditText(game);input.setSingleLine(true);
+        input.setText(Math.round(v.getX())+","+Math.round(v.getY()));
+        new AlertDialog.Builder(game).setTitle("Button X, Y (pixels)").setMessage("Screen origin: top-left")
+            .setView(input).setPositiveButton("Save",(d,i)->{
+                try{String[] a=input.getText().toString().split(",");float x=Float.parseFloat(a[0].trim()),y=Float.parseFloat(a[1].trim());
+                    if(Float.isNaN(x)||Float.isNaN(y))throw new NumberFormatException();move(v,x,y);save(v);}
+                catch(RuntimeException e){Toast.makeText(game,"Enter X,Y",Toast.LENGTH_SHORT).show();}
+            }).setNegativeButton("Cancel",null).show();
+    }
+    private void bindControl(View v,Runnable action,int[] keys) {
+        v.setOnTouchListener(new View.OnTouchListener(){
+            float x,y,ox,oy;boolean moving,dragged,pressed;int pointer=-1;
+            public boolean onTouch(View view,MotionEvent e){
+                switch(e.getActionMasked()){
                     case MotionEvent.ACTION_DOWN:
-                        x=e.getRawX(); y=e.getRawY(); ox=view.getX(); oy=view.getY();
-                        pressed=!(editing && movable);
-                        if(pressed) for(int k:keys) down(k);
-                        return true;
+                        pointer=e.getPointerId(0);x=e.getRawX();y=e.getRawY();ox=view.getX();oy=view.getY();
+                        moving=editing;dragged=false;pressed=!moving&&keys!=null;
+                        if(pressed)for(int k:keys)down(k);return true;
                     case MotionEvent.ACTION_MOVE:
-                        if(!pressed && movable) {
-                            view.setX(Math.max(0,Math.min(root.getWidth()-view.getWidth(),ox+e.getRawX()-x)));
-                            view.setY(Math.max(0,Math.min(root.getHeight()-view.getHeight(),oy+e.getRawY()-y)));
-                        }
+                        if(moving){int i=e.findPointerIndex(pointer);if(i<0)return true;
+                            float dx=e.getRawX()-e.getX(0)+e.getX(i)-x,dy=e.getRawY()-e.getY(0)+e.getY(i)-y;
+                            if(Math.abs(dx)+Math.abs(dy)>dp(4))dragged=true;if(dragged)move(view,ox+dx,oy+dy);}
                         return true;
-                    case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
-                        if(pressed) { for(int i=keys.length-1;i>=0;i--) up(keys[i]); }
-                        else if(movable) savePosition(view,id);
-                        pressed=false; return true;
+                    case MotionEvent.ACTION_POINTER_UP:
+                        if(e.getPointerId(e.getActionIndex())!=pointer)return true;
+                    case MotionEvent.ACTION_UP:case MotionEvent.ACTION_CANCEL:
+                        if(pointer<0)return true;pointer=-1;
+                        if(pressed){for(int i=keys.length-1;i>=0;i--)up(keys[i]);pressed=false;}
+                        else if(moving){
+                            if(dragged)save(view);
+                            else if(e.getActionMasked()!=MotionEvent.ACTION_CANCEL){
+                                if(view==editButton)setEditing(false);else coordinateDialog(view);
+                            }
+                        }else if(action!=null&&e.getActionMasked()!=MotionEvent.ACTION_CANCEL)action.run();
+                        moving=false;return true;
+                    default:return true;
                 }
-                return true;
             }
         });
     }
-    private void savePosition(View v,String id) {
-        prefs.edit().putFloat(id+"x",v.getX()/Math.max(1,root.getWidth()-v.getWidth()))
-            .putFloat(id+"y",v.getY()/Math.max(1,root.getHeight()-v.getHeight())).apply();
+    private void setEditing(boolean value) {
+        release.run();editing=value;editButton.setText(editing?"✓":"✥");
+        if(editing)Toast.makeText(game,"Drag buttons; tap to set X,Y. Tap ✓ to finish.",Toast.LENGTH_SHORT).show();
     }
-    private void restorePosition(View v,String id) {
-        if(prefs.contains(id+"x")) v.post(()->{
-            v.setX(prefs.getFloat(id+"x",0)*Math.max(0,root.getWidth()-v.getWidth()));
-            v.setY(prefs.getFloat(id+"y",0)*Math.max(0,root.getHeight()-v.getHeight()));
-        });
+    private void toggleHidden() {
+        release.run();hidden=!hidden;
+        for(View v:controls)v.setVisibility(hidden?View.GONE:View.VISIBLE);
+        keyboard.setVisibility(!hidden&&keyboardOpen?View.VISIBLE:View.GONE);
+        eye.invalidate();eye.bringToFront();
     }
-    private void buildKeyboard() {
-        keyboard=new LinearLayout(game); keyboard.setOrientation(LinearLayout.VERTICAL);
-        keyboard.setPadding(dp(3),dp(3),dp(3),dp(3)); keyboard.setBackgroundColor(0xc918202a);
-        keyboard.setClickable(true);
-        TextView handle=button("Keyboard  •  drag");
-        keyboard.addView(handle,new LinearLayout.LayoutParams(-1,dp(24)));
-        handle.setOnTouchListener(new View.OnTouchListener(){
-            float x,y,ox,oy;
-            public boolean onTouch(View v,MotionEvent e){
-                if(e.getActionMasked()==MotionEvent.ACTION_DOWN){x=e.getRawX();y=e.getRawY();ox=keyboard.getX();oy=keyboard.getY();return true;}
-                if(e.getActionMasked()==MotionEvent.ACTION_MOVE){keyboard.setX(Math.max(0,Math.min(root.getWidth()-keyboard.getWidth(),ox+e.getRawX()-x)));keyboard.setY(Math.max(0,Math.min(root.getHeight()-keyboard.getHeight(),oy+e.getRawY()-y)));return true;}
-                if(e.getActionMasked()==MotionEvent.ACTION_UP)savePosition(keyboard,"keyboard");
-                return true;
-            }
-        });
-        row("Esc F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12");
-        row("1 2 3 4 5 6 7 8 9 0 - = Back");
-        row("Tab Q W E R T Y U I O P [ ]");
-        row("Caps A S D F G H J K L ; ' Enter");
-        row("Shift Z X C V B N M , . / Up");
-        row("Ctrl Alt Win Space Left Down Right Del Home End");
-        int width=dp(prefs.getInt("keyboardWidth",480));
-        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(width,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
-        root.addView(keyboard,lp); keyboard.setVisibility(View.GONE);
-    }
-    private void row(String labels) {
-        LinearLayout row=new LinearLayout(game); keyboard.addView(row,new LinearLayout.LayoutParams(-1,dp(29)));
-        for(String label:labels.split(" ")) {
-            TextView v=button(label); LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,label.equals("Space")?3:1);
-            lp.setMargins(dp(1),dp(1),dp(1),dp(1)); row.addView(v,lp);
-            int key=key(label);
-            if(label.equals("Ctrl")||label.equals("Shift")||label.equals("Alt")||label.equals("Win")){
-                v.setOnClickListener(w->{if(held.contains(key)){up(key);v.setAlpha(1);}else{down(key);v.setAlpha(.55f);}});
-            } else bind(v,new int[]{key},false,"");
-        }
+    void toggleKeyboard() {
+        release.run();
+        if(hidden){hidden=false;for(View v:controls)v.setVisibility(View.VISIBLE);eye.invalidate();}
+        keyboardOpen=!keyboardOpen;keyboard.setVisibility(keyboardOpen?View.VISIBLE:View.GONE);
+        if(keyboardOpen){keyboard.restore();keyboard.bringToFront();eye.bringToFront();keyboardButton.bringToFront();}
     }
     private static int key(String s) {
         switch(s.toUpperCase(java.util.Locale.ROOT)) {
             case "ESC":return KeyEvent.KEYCODE_ESCAPE;
-            case "BACK":return KeyEvent.KEYCODE_DEL;
-            case "DEL":return KeyEvent.KEYCODE_FORWARD_DEL;
+            case "BACK":case "DEL":return KeyEvent.KEYCODE_DEL;
+            case "DELETE":return KeyEvent.KEYCODE_FORWARD_DEL;
             case "CTRL":return KeyEvent.KEYCODE_CTRL_LEFT;
             case "SHIFT":return KeyEvent.KEYCODE_SHIFT_LEFT;
             case "ALT":return KeyEvent.KEYCODE_ALT_LEFT;
@@ -141,47 +211,190 @@ final class RemoteInputOverlay {
             case ",":return KeyEvent.KEYCODE_COMMA;
             case ".":return KeyEvent.KEYCODE_PERIOD;
             case "/":return KeyEvent.KEYCODE_SLASH;
+            case "\\":return KeyEvent.KEYCODE_BACKSLASH;
+            case "\u0060":return KeyEvent.KEYCODE_GRAVE;
             default:return KeyEvent.keyCodeFromString("KEYCODE_"+s.toUpperCase(java.util.Locale.ROOT));
         }
     }
     private int[] parse(String s) {
-        String[] parts=s.split("\\+"); int[] result=new int[parts.length];
-        for(int i=0;i<parts.length;i++){result[i]=key(parts[i].trim());if(result[i]==0)return null;} return result;
+        String[] parts=s.split("\\+");int[] result=new int[parts.length];
+        for(int i=0;i<parts.length;i++){result[i]=key(parts[i].trim());if(result[i]==0)return null;}return result;
     }
     private void loadShortcuts() {
-        for(TextView v:shortcuts)root.removeView(v); shortcuts.clear();
-        String raw=prefs.getString("shortcuts","Esc;Ctrl+C;Ctrl+V;Alt+Tab");
-        int i=0;
-        for(String label:raw.split(";")){
-            int[] keys=parse(label); if(keys==null)continue;
-            String id="shortcut"+i; TextView v=button(label); int size=dp(prefs.getInt("shortcutSize",52));
-            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(size,dp(38),Gravity.TOP|Gravity.LEFT);
-            lp.topMargin=dp(48+i*42);lp.leftMargin=dp(8);root.addView(v,lp);
-            v.setAlpha(prefs.getFloat("shortcutAlpha",.85f));bind(v,keys,true,id);restorePosition(v,id);
-            shortcuts.add(v);i++;
+        for(View v:shortcuts){layer.removeView(v);controls.remove(v);}shortcuts.clear();
+        String raw=prefs.getString("shortcuts","Esc;Ctrl+C;Ctrl+V;Alt+Tab");int i=0;
+        for(String token:raw.split(";")){
+            String label=token.trim();boolean isKeyboard=label.equalsIgnoreCase("Keyboard");
+            int[] keys=isKeyboard?null:parse(label);if(!isKeyboard&&keys==null)continue;
+            TextView v=button(label);int size=prefs.getInt("shortcutSize",52);
+            addControl(v,"shortcut"+i,size,38,0,Math.min(.85f,.12f+i*.13f),isKeyboard?this::toggleKeyboard:null,keys,true);
+            v.setAlpha(prefs.getFloat("shortcutAlpha",.85f));shortcuts.add(v);i++;
         }
+        eye.bringToFront();keyboardButton.bringToFront();
     }
     private void menu() {
         release.run();
-        String[] options={keyboard.getVisibility()==View.VISIBLE?"Hide keyboard":"Show keyboard",
-            "Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            editing?"Finish moving buttons":"Move shortcut buttons","Edit shortcut keys","Keyboard width / button size / opacity"};
+        String[] options={"Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
+            "Edit shortcut keys","Button size / opacity","Reset positions"};
         new AlertDialog.Builder(game).setTitle("Remote input").setItems(options,(d,i)->{
-            if(i==0){boolean show=keyboard.getVisibility()!=View.VISIBLE;keyboard.setVisibility(show?View.VISIBLE:View.GONE);if(show){keyboard.bringToFront();restorePosition(keyboard,"keyboard");}}
-            else if(i==1)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
-            else if(i==2)editing=!editing;
-            else if(i==3){
-                EditText input=new EditText(game);input.setSingleLine(false);input.setText(prefs.getString("shortcuts","Esc;Ctrl+C;Ctrl+V;Alt+Tab"));
-                new AlertDialog.Builder(game).setTitle("Keys separated by ; (e.g. Ctrl+S;F5;Esc)").setView(input)
+            if(i==0)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
+            else if(i==1){
+                EditText input=new EditText(game);input.setText(prefs.getString("shortcuts","Esc;Ctrl+C;Ctrl+V;Alt+Tab"));
+                new AlertDialog.Builder(game).setTitle("Keys separated by ;").setMessage("Example: Ctrl+S;F5;Esc;Keyboard").setView(input)
                     .setPositiveButton("Save",(a,b)->{prefs.edit().putString("shortcuts",input.getText().toString()).apply();loadShortcuts();}).setNegativeButton("Cancel",null).show();
-            }else{
-                EditText input=new EditText(game);input.setText(prefs.getInt("keyboardWidth",480)+","+prefs.getInt("shortcutSize",52)+","+Math.round(prefs.getFloat("shortcutAlpha",.85f)*100));
-                new AlertDialog.Builder(game).setTitle("Keyboard dp, button dp, opacity %").setView(input).setPositiveButton("Save",(a,b)->{
-                    try{String[] vals=input.getText().toString().split(",");int width=Math.max(240,Math.min(900,Integer.parseInt(vals[0].trim())));int size=Math.max(30,Math.min(150,Integer.parseInt(vals[1].trim())));float alpha=Math.max(.15f,Math.min(1f,Integer.parseInt(vals[2].trim())/100f));
-                    prefs.edit().putInt("keyboardWidth",width).putInt("shortcutSize",size).putFloat("shortcutAlpha",alpha).apply();
-                    keyboard.getLayoutParams().width=dp(width);keyboard.requestLayout();loadShortcuts();}catch(RuntimeException ignored){}
+            }else if(i==2){
+                EditText input=new EditText(game);input.setText(prefs.getInt("shortcutSize",52)+","+Math.round(prefs.getFloat("shortcutAlpha",.85f)*100));
+                new AlertDialog.Builder(game).setTitle("Button dp, opacity %").setView(input).setPositiveButton("Save",(a,b)->{
+                    try{String[] vals=input.getText().toString().split(",");int size=Math.max(30,Math.min(150,Integer.parseInt(vals[0].trim())));float alpha=clamp(Integer.parseInt(vals[1].trim())/100f,.15f,1);
+                        prefs.edit().putInt("shortcutSize",size).putFloat("shortcutAlpha",alpha).apply();loadShortcuts();}
+                    catch(RuntimeException e){Toast.makeText(game,"Enter size,opacity",Toast.LENGTH_SHORT).show();}
                 }).setNegativeButton("Cancel",null).show();
+            }else{
+                SharedPreferences.Editor ed=prefs.edit();
+                for(String k:prefs.getAll().keySet())if(k.startsWith("pos2_")||k.startsWith("kb2_"))ed.remove(k);
+                ed.apply();restoreAll();
             }
         }).show();
+    }
+
+    private final class Keyboard extends View {
+        private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final ArrayList<KeyCell> cells=new ArrayList<>();
+        private final HashMap<Integer,Integer> fingers=new HashMap<>();
+        private int tl=-1,br=-1,drag=-1;
+        private boolean resizing;
+        private float ax,ay,bx,by,sx,sy,ex,ey,dx,dy,ox,oy;
+        private final int SHIFT=KeyEvent.KEYCODE_SHIFT_LEFT;
+        private final class KeyCell {
+            final String normal,shifted;final int code;final RectF box;
+            KeyCell(String n,String s,int k,RectF r){normal=n;shifted=s;code=k;box=r;}
+        }
+        Keyboard(){super(game);setFocusable(false);setClickable(true);setContentDescription("Floating remote keyboard");}
+        private float grip(){return Math.min(dp(22),getHeight()*.12f);}
+        private void rect(float x,float y,float w,float h) {
+            int rw=layer.getWidth(),rh=layer.getHeight();if(rw<=0||rh<=0)return;
+            w=clamp(w,Math.min(dp(260),rw),rw);h=clamp(h,Math.min(dp(115),rh),rh);
+            FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)getLayoutParams();
+            int iw=Math.round(w),ih=Math.round(h);
+            if(lp.width!=iw||lp.height!=ih){lp.width=iw;lp.height=ih;setLayoutParams(lp);}
+            setX(clamp(x,0,rw-iw));setY(clamp(y,0,rh-ih));
+        }
+        void restore() {
+            int rw=layer.getWidth(),rh=layer.getHeight();if(rw==0||rh==0)return;
+            float w=clamp(prefs.getFloat("kb2_w",.78f)*rw,Math.min(dp(260),rw),rw);
+            float h=clamp(prefs.getFloat("kb2_h",.59f)*rh,Math.min(dp(115),rh),rh);
+            rect(prefs.getFloat("kb2_x",.5f)*(rw-w),prefs.getFloat("kb2_y",.75f)*(rh-h),w,h);
+        }
+        private void saveRect() {
+            int w=getLayoutParams().width,h=getLayoutParams().height;
+            prefs.edit().putFloat("kb2_w",w/(float)Math.max(1,layer.getWidth()))
+                .putFloat("kb2_h",h/(float)Math.max(1,layer.getHeight()))
+                .putFloat("kb2_x",getX()/Math.max(1,layer.getWidth()-w))
+                .putFloat("kb2_y",getY()/Math.max(1,layer.getHeight()-h)).apply();
+        }
+        void cancelPointers(){fingers.clear();tl=br=drag=-1;resizing=false;}
+        @Override protected void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);layoutKeys();}
+        private void layoutKeys(){
+            cells.clear();float top=grip(),height=(getHeight()-2*top)/5f;
+            if(height<=0||getWidth()<=0)return;
+            row(top,height,new String[]{"Esc","\u0060","1","2","3","4","5","6","7","8","9","0","-","=","Del"},
+                new String[]{"Esc","~","!","@","#","$","%","^","&","*","(",")","_","+","Del"},
+                new float[]{1.4f,1,1,1,1,1,1,1,1,1,1,1,1,1,1.6f});
+            row(top+height,height,new String[]{"Tab","q","w","e","r","t","y","u","i","o","p","[","]","\\"},
+                new String[]{"Tab","Q","W","E","R","T","Y","U","I","O","P","{","}","|"},
+                new float[]{1.6f,1,1,1,1,1,1,1,1,1,1,1,1,1.4f});
+            row(top+height*2,height,new String[]{"Caps","a","s","d","f","g","h","j","k","l",";","'","Enter"},
+                new String[]{"Caps","A","S","D","F","G","H","J","K","L",":","\"","Enter"},
+                new float[]{1.9f,1,1,1,1,1,1,1,1,1,1,1,2.1f});
+            row(top+height*3,height,new String[]{"Shift","z","x","c","v","b","n","m",",",".","/","","↑",""},
+                new String[]{"Shift","Z","X","C","V","B","N","M","<",">","?","","↑",""},
+                new float[]{2.3f,1,1,1,1,1,1,1,1,1,1,.5f,1,.5f});
+            row(top+height*4,height,new String[]{"Ctrl","⚙","Alt","Space","한/영","Hide","","←","↓","→"},
+                new String[]{"Ctrl","⚙","Alt","Space","한/영","Hide","","←","↓","→"},
+                new float[]{1.5f,1,1.2f,5.4f,1.5f,1.2f,.5f,1,1,1});
+        }
+        private int cellCode(String s){
+            switch(s){case "↑":return KeyEvent.KEYCODE_DPAD_UP;case "←":return KeyEvent.KEYCODE_DPAD_LEFT;
+                case "↓":return KeyEvent.KEYCODE_DPAD_DOWN;case "→":return KeyEvent.KEYCODE_DPAD_RIGHT;
+                case "⚙":return -1;case "한/영":return -2;case "Hide":return -3;default:return key(s);}
+        }
+        private void row(float y,float h,String[] labels,String[] shifted,float[] weights){
+            float sum=0;for(float w:weights)sum+=w;float x=0;
+            for(int i=0;i<labels.length;i++){float width=getWidth()*weights[i]/sum;
+                if(!labels[i].isEmpty())cells.add(new KeyCell(labels[i],shifted[i],cellCode(labels[i]),new RectF(x+dp(1),y+dp(1),x+width-dp(1),y+h-dp(1))));
+                x+=width;}
+        }
+        @Override protected void onDraw(Canvas c){
+            p.setStyle(Paint.Style.FILL);p.setColor(0xd91a222d);c.drawRoundRect(0,0,getWidth(),getHeight(),dp(6),dp(6),p);
+            boolean shift=locked.contains(SHIFT);
+            for(KeyCell cell:cells){
+                p.setColor(held.containsKey(cell.code)||(cell.code==KeyEvent.KEYCODE_CAPS_LOCK&&caps)?0xff527cab:0xe9414c5a);
+                c.drawRoundRect(cell.box,dp(3),dp(3),p);
+                boolean letter=cell.normal.length()==1&&Character.isLetter(cell.normal.charAt(0));
+                String label=(letter?(shift^caps):shift)?cell.shifted:cell.normal;
+                p.setColor(Color.WHITE);p.setTextAlign(Paint.Align.CENTER);
+                p.setTextSize(Math.max(1,Math.min(cell.box.height()*.46f,Math.min(dp(16),cell.box.width()/(Math.max(1,label.length())*.61f)))));
+                c.drawText(label,cell.box.centerX(),cell.box.centerY()-(p.ascent()+p.descent())/2,p);
+            }
+            float g=grip();p.setColor(0xffaebbc8);p.setStrokeWidth(dp(2));p.setStyle(Paint.Style.STROKE);
+            c.drawLine(g*.25f,g*.8f,g*.25f,g*.25f,p);c.drawLine(g*.25f,g*.25f,g*.8f,g*.25f,p);
+            float w=getWidth(),h=getHeight();c.drawLine(w-g*.25f,h-g*.8f,w-g*.25f,h-g*.25f,p);c.drawLine(w-g*.25f,h-g*.25f,w-g*.8f,h-g*.25f,p);
+            c.drawLine(w*.43f,g*.48f,w*.57f,g*.48f,p);p.setStyle(Paint.Style.FILL);
+        }
+        private float px(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawX()-e.getX(0)+e.getX(i)-loc[0];}
+        private float py(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawY()-e.getY(0)+e.getY(i)-loc[1];}
+        private KeyCell hit(float x,float y){for(KeyCell cell:cells)if(cell.box.contains(x,y))return cell;return null;}
+        private void startResize(MotionEvent e){
+            if(tl<0||br<0||resizing)return;
+            int a=e.findPointerIndex(tl),b=e.findPointerIndex(br);if(a<0||b<0)return;
+            for(int k:new ArrayList<>(fingers.values()))up(k);fingers.clear();
+            resizing=true;drag=-1;
+            ax=px(e,a);ay=py(e,a);bx=px(e,b);by=py(e,b);
+            sx=getX();sy=getY();ex=sx+getWidth();ey=sy+getHeight();
+        }
+        @Override public boolean onTouchEvent(MotionEvent e){
+            int action=e.getActionMasked(),i=e.getActionIndex(),id=e.getPointerId(i);
+            if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN){
+                float x=e.getX(i),y=e.getY(i),g=grip();
+                if(x<=g*1.5f&&y<=g)tl=id;
+                else if(x>=getWidth()-g*1.5f&&y>=getHeight()-g)br=id;
+                else if(y<g&&drag<0&&tl<0&&br<0){drag=id;dx=px(e,i);dy=py(e,i);ox=getX();oy=getY();}
+                else if(!resizing&&drag<0){
+                    KeyCell cell=hit(x,y);
+                    if(cell!=null){int k=cell.code;
+                        if(k==SHIFT||k==KeyEvent.KEYCODE_CTRL_LEFT||k==KeyEvent.KEYCODE_ALT_LEFT)toggleLock(k);
+                        else if(k==-3){toggleKeyboard();return true;}
+                        else if(k==-1){menu();return true;}
+                        else if(k==-2){down(KeyEvent.KEYCODE_META_LEFT);down(KeyEvent.KEYCODE_SPACE);up(KeyEvent.KEYCODE_SPACE);up(KeyEvent.KEYCODE_META_LEFT);}
+                        else if(k>0){if(k==KeyEvent.KEYCODE_CAPS_LOCK)caps=!caps;down(k);fingers.put(id,k);}
+                    }
+                }
+                startResize(e);invalidate();return true;
+            }
+            if(action==MotionEvent.ACTION_MOVE){
+                if(resizing){
+                    int a=e.findPointerIndex(tl),b=e.findPointerIndex(br);
+                    if(a>=0&&b>=0){
+                        float minW=Math.min(dp(260),layer.getWidth()),minH=Math.min(dp(115),layer.getHeight());
+                        float left=clamp(sx+px(e,a)-ax,0,layer.getWidth()-minW);
+                        float top=clamp(sy+py(e,a)-ay,0,layer.getHeight()-minH);
+                        float right=clamp(ex+px(e,b)-bx,left+minW,layer.getWidth());
+                        float bottom=clamp(ey+py(e,b)-by,top+minH,layer.getHeight());
+                        rect(left,top,right-left,bottom-top);
+                    }
+                }else if(drag>=0){int d=e.findPointerIndex(drag);if(d>=0)move(this,ox+px(e,d)-dx,oy+py(e,d)-dy);}
+                return true;
+            }
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP){
+                Integer k=fingers.remove(id);if(k!=null)up(k);
+                if(id==drag){drag=-1;saveRect();}
+                if(id==tl||id==br){if(resizing)saveRect();resizing=false;if(id==tl)tl=-1;if(id==br)br=-1;}
+                invalidate();return true;
+            }
+            if(action==MotionEvent.ACTION_CANCEL){
+                for(int k:new ArrayList<>(fingers.values()))up(k);saveRect();cancelPointers();invalidate();return true;
+            }
+            return true;
+        }
     }
 }
