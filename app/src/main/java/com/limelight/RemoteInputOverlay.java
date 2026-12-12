@@ -266,10 +266,19 @@ final class RemoteInputOverlay {
     }
     private void applyAllStyles(){applyStyle(eye);for(View v:controls)applyStyle(v);}
     private LinearLayout column(){
-        LinearLayout v=new LinearLayout(game);v.setOrientation(LinearLayout.VERTICAL);v.setPadding(dp(12),dp(5),dp(12),dp(5));return v;
+        LinearLayout v=new LinearLayout(game);v.setOrientation(LinearLayout.VERTICAL);v.setPadding(dp(16),dp(8),dp(16),dp(16));return v;
     }
     private void heading(LinearLayout parent,String label){
-        TextView t=new TextView(game);t.setText(label);t.setTextSize(15);t.setPadding(0,dp(8),0,dp(3));parent.addView(t);
+        boolean first=parent.getChildCount()==0;
+        if(!first){
+            View separator=new View(game);
+            separator.setBackgroundColor(0x30808080);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Math.max(1,dp(1)));
+            lp.topMargin=dp(16);lp.bottomMargin=dp(12);parent.addView(separator,lp);
+        }
+        TextView t=new TextView(game);t.setText(label);t.setTextSize(15);
+        t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);
+        t.setPadding(0,first?dp(4):0,0,dp(8));parent.addView(t);
     }
     private SeekBar slider(LinearLayout parent,String label,int max,int value){
         LinearLayout row=new LinearLayout(game);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -990,7 +999,25 @@ final class RemoteInputOverlay {
         String[] options={"Templates: "+templateName(activeTemplate),"Add Button","Add Joystick","Add Joystick Zone",
             "Global Opacity","Keyboard Settings","Volume Button Mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
             "Language Switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt")};
-        new AlertDialog.Builder(game).setTitle("Remote Input Settings").setItems(options,(d,i)->{
+        LinearLayout body=column();
+        AlertDialog dialog=new AlertDialog.Builder(game).setTitle("Remote Input Settings").setView(scroll(body)).setNegativeButton("Close",null).create();
+        for(int i=0;i<options.length;i++){
+            if(i==0)heading(body,"Templates");
+            else if(i==1)heading(body,"Add controls");
+            else if(i==4)heading(body,"Appearance & keyboard");
+            else if(i==6)heading(body,"Input settings");
+            final int selected=i;
+            TextView row=new TextView(game);row.setText(options[i]);row.setTextSize(16);
+            row.setGravity(Gravity.CENTER_VERTICAL);row.setMinHeight(dp(48));
+            row.setPadding(dp(4),dp(8),dp(4),dp(8));row.setClickable(true);row.setFocusable(true);
+            android.util.TypedValue ripple=new android.util.TypedValue();
+            if(game.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true)&&ripple.resourceId!=0)row.setBackgroundResource(ripple.resourceId);
+            body.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            row.setOnClickListener(v->{dialog.dismiss();openSettingsItem(selected);});
+        }
+        dialog.show();
+    }
+    private void openSettingsItem(int i){
             switch(i){
                 case 0:templateMenu();break;
                 case 1:addShortcut();break;
@@ -1009,7 +1036,6 @@ final class RemoteInputOverlay {
                 case 6:prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();break;
                 case 7:prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();break;
             }
-        }).show();
     }
 
     private static final int MOVE_UP=-21,MOVE_LEFT=-22,MOVE_DOWN=-23,MOVE_RIGHT=-24,
