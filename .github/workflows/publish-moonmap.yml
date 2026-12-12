@@ -1,0 +1,66 @@
+name: Publish MoonMap v1.0.0
+
+on:
+  push:
+    branches: [custom-input]
+    paths:
+      - '.github/workflows/publish-moonmap.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'HYB08d8/moonlight-android' && github.ref == 'refs/heads/custom-input'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: moonmap-v1.0.0
+      BUILT_COMMIT: 8b1e559905bb6447f63a990888dab4b5a82e8c46
+      BUILD_RUN: '48969548085'
+    steps:
+      - name: Retrieve verified release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(gh run view "$BUILD_RUN" --json conclusion,headSha --jq '.conclusion + " " + .headSha')"
+          test "$actual" = "success $BUILT_COMMIT"
+          gh run download "$BUILD_RUN" --name MoonMap-Release-APK --dir release-apk
+          test -s release-apk/MoonMap-release.apk
+          sha256sum release-apk/MoonMap-release.apk
+      - name: Publish release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing to overwrite published files."
+            exit 1
+          fi
+          cat > release-notes.md <<'EOF'
+          # MoonMap v1.0.0
+
+          An unofficial Android fork of Moonlight (based on Moonlight Android 12.2) with customizable remote-input controls for Sunshine and GameStream.
+
+          ## Features
+          - Custom buttons, keyboard shortcuts, joysticks, floating mouse zones and Xbox controls
+          - Desktop and Xbox layouts with JSON import/export and instant switching
+          - Floating keyboard with Korean/English switching, optional key previews, drag input and one-shot modifiers
+          - Volume buttons as mouse buttons
+          - Custom colors, opacity, outlines, sizes and screen anchors
+
+          ## Install
+          Download MoonMap-release.apk and install it on Android. The package ID is com.limelight.remoteinput. The APK is a non-debuggable release signed with the same permanent key as earlier custom builds.
+
+          ## Credits and source
+          Based on [Moonlight Android](https://github.com/moonlight-stream/moonlight-android), licensed under GPL-3.0. This is an unofficial fork, not an official Moonlight release.
+          [Source code for this exact APK](https://github.com/HYB08d8/moonlight-android/tree/8b1e559905bb6447f63a990888dab4b5a82e8c46) · [Build and signing verification](https://github.com/HYB08d8/moonlight-android/actions/runs/48969548085).
+          EOF
+          gh release create "$RELEASE_TAG" release-apk/MoonMap-release.apk \
+            --target "$BUILT_COMMIT" --title "MoonMap v1.0.0" \
+            --notes-file release-notes.md --latest
+          gh release view "$RELEASE_TAG" --json url,assets,isDraft,isPrerelease
