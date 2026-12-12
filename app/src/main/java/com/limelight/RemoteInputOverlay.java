@@ -18,6 +18,12 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.CheckBox;
+import android.widget.Button;
+import android.text.InputType;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.json.JSONException;
+import java.util.UUID;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -35,6 +41,7 @@ final class RemoteInputOverlay {
     private final HashMap<Integer,Integer> held = new HashMap<>();
     private final HashSet<Integer> locked = new HashSet<>();
     private final ArrayList<View> controls = new ArrayList<>(), shortcuts = new ArrayList<>();
+    private final ArrayList<Shortcut> shortcutModels = new ArrayList<>();
     private final Keyboard keyboard;
     private final View eye;
     private TextView editButton, keyboardButton;
@@ -76,7 +83,7 @@ final class RemoteInputOverlay {
         editButton=button("✥");
         editButton.setContentDescription("Edit button positions");
         addControl(editButton,"edit",40,36,.91f,0,()->setEditing(!editing),null,true);
-        loadShortcuts();
+        readShortcuts();loadShortcuts();
         layer.addOnLayoutChangeListener((v,l,t,right,b,ol,ot,or,ob)->{
             if(right-l!=or-ol || b-t!=ob-ot)restoreAll();
         });
@@ -176,6 +183,16 @@ final class RemoteInputOverlay {
         TextView name=new TextView(game);name.setText(label);name.setTextSize(13);row.addView(name,new LinearLayout.LayoutParams(dp(92),dp(32)));
         SeekBar bar=new SeekBar(game);bar.setMax(Math.max(1,max));bar.setProgress(Math.max(0,Math.min(max,value)));row.addView(bar,new LinearLayout.LayoutParams(0,dp(32),1));
         TextView num=new TextView(game);num.setText(String.valueOf(bar.getProgress()));num.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        num.setPadding(dp(4),0,dp(4),0);num.setContentDescription("Enter "+label+" directly");
+        num.setOnClickListener(v->{
+            if(!bar.isEnabled())return;
+            EditText input=new EditText(game);input.setSingleLine(true);input.setInputType(InputType.TYPE_CLASS_NUMBER);
+            input.setText(String.valueOf(bar.getProgress()));input.selectAll();
+            AlertDialog dialog=new AlertDialog.Builder(game).setTitle(label+" (0–"+bar.getMax()+")").setView(input)
+                .setPositiveButton("OK",null).setNegativeButton("Cancel",null).create();
+            dialog.setOnShowListener(d->{input.requestFocus();dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{try{long n=Long.parseLong(input.getText().toString().trim());bar.setProgress((int)Math.max(0,Math.min(bar.getMax(),n)));dialog.dismiss();}catch(NumberFormatException e){input.setError("Enter a number");}});});dialog.show();
+        });
         row.addView(num,new LinearLayout.LayoutParams(dp(48),dp(32)));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int n,boolean user){num.setText(String.valueOf(n));}
@@ -188,6 +205,8 @@ final class RemoteInputOverlay {
     private void coordinateDialog(View v) {
         Position p=(Position)v.getTag();
         LinearLayout body=column();
+        Shortcut model=findShortcut(p.id);
+        FunctionEditor fn=model==null?null:new FunctionEditor(body,model);
         heading(body,"Position / size (px)");
         SeekBar x=slider(body,"X",layer.getWidth(),Math.round(v.getX()));
         SeekBar y=slider(body,"Y",layer.getHeight(),Math.round(v.getY()));
@@ -199,12 +218,17 @@ final class RemoteInputOverlay {
         CheckBox override=new CheckBox(game);override.setText("Individual alpha (override global)");override.setChecked(customAlpha(p));body.addView(override);
         SeekBar alpha=slider(body,"A",255,prefs.getInt("style4_"+p.id+"_a",255));
         alpha.setEnabled(override.isChecked());override.setOnCheckedChangeListener((box,checked)->alpha.setEnabled(checked));
-        new AlertDialog.Builder(game).setTitle(v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
-            .setPositiveButton("Save",(d,i)->{
+        AlertDialog.Builder builder=new AlertDialog.Builder(game).setTitle(v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
+            .setPositiveButton("Save",null).setNegativeButton("Cancel",null);
+        if(model!=null)builder.setNeutralButton("Delete",(d,i)->confirmDelete(model));
+        AlertDialog dialog=builder.create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+                if(fn!=null&&!fn.commit(model))return;
                 resizeControl(v,w.getProgress(),h.getProgress());move(v,x.getProgress(),y.getProgress());save(v);
                 prefs.edit().putInt("style4_"+p.id+"_rgb",Color.rgb(red.getProgress(),green.getProgress(),blue.getProgress()))
                     .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress()).apply();applyStyle(v);
-            }).setNegativeButton("Cancel",null).show();
+                if(model!=null){saveShortcuts();loadShortcuts();}dialog.dismiss();
+            }));dialog.show();
     }
     private void bindControl(View v,Runnable action,int[] keys) {
         v.setOnTouchListener(new View.OnTouchListener(){
@@ -296,28 +320,132 @@ final class RemoteInputOverlay {
         String[] parts=s.split("\\+");int[] result=new int[parts.length];
         for(int i=0;i<parts.length;i++){result[i]=key(parts[i].trim());if(result[i]==0)return null;}return result;
     }
+    private static final class Shortcut {
+        final String id;
+        String function, label;
+        Shortcut(String id,String function,String label){this.id=id;this.function=function;this.label=label;}
+        String caption(){return label.isEmpty()?function:label;}
+    }
+    private Shortcut findShortcut(String id){
+        for(Shortcut m:shortcutModels)if(m.id.equals(id))return m;return null;
+    }
+    private void readShortcuts(){
+        shortcutModels.clear();
+        String saved=prefs.getString("shortcutModels5",null);
+        if(saved!=null){
+            try{
+                JSONArray rows=new JSONArray(saved);
+                for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);
+                    String f=row.getString("function");
+                    if(f.equalsIgnoreCase("Keyboard")||parse(f)!=null)shortcutModels.add(new Shortcut(row.getString("id"),f,row.optString("label","")));
+                }
+                return;
+            }catch(JSONException e){shortcutModels.clear();}
+        }
+        int i=0;
+        for(String token:prefs.getString("shortcuts","Esc;Ctrl+C;Ctrl+V;Alt+Tab").split(";")){
+            String f=token.trim();
+            if(f.equalsIgnoreCase("Keyboard")||parse(f)!=null)shortcutModels.add(new Shortcut("shortcut"+(i++),f,""));
+        }
+        saveShortcuts();
+    }
+    private void saveShortcuts(){
+        JSONArray rows=new JSONArray();
+        for(Shortcut m:shortcutModels){
+            JSONObject row=new JSONObject();
+            try{row.put("id",m.id);row.put("function",m.function);row.put("label",m.label);rows.put(row);}
+            catch(JSONException e){throw new IllegalStateException(e);}
+        }
+        prefs.edit().putString("shortcutModels5",rows.toString()).apply();
+    }
     private void loadShortcuts() {
         for(View v:shortcuts){layer.removeView(v);controls.remove(v);}shortcuts.clear();
-        String raw=prefs.getString("shortcuts","Esc;Ctrl+C;Ctrl+V;Alt+Tab");int i=0;
-        for(String token:raw.split(";")){
-            String label=token.trim();boolean isKeyboard=label.equalsIgnoreCase("Keyboard");
-            int[] keys=isKeyboard?null:parse(label);if(!isKeyboard&&keys==null)continue;
-            TextView v=button(label);int size=prefs.getInt("shortcutSize",52);
-            addControl(v,"shortcut"+i,size,38,0,Math.min(.85f,.12f+i*.13f),isKeyboard?this::toggleKeyboard:null,keys,true);
+        int i=0;
+        for(Shortcut model:shortcutModels){
+            boolean isKeyboard=model.function.equalsIgnoreCase("Keyboard");
+            int[] keys=isKeyboard?null:parse(model.function);
+            if(!isKeyboard&&keys==null)continue;
+            TextView v=button(model.caption());int size=prefs.getInt("shortcutSize",52);
+            v.setContentDescription(model.function);
+            addControl(v,model.id,size,38,0,Math.min(.85f,.12f+i*.13f),isKeyboard?this::toggleKeyboard:null,keys,true);
+            if(hidden)v.setVisibility(View.GONE);
             shortcuts.add(v);i++;
         }
         eye.bringToFront();keyboardButton.bringToFront();
     }
+    private void confirmDelete(Shortcut m){
+        new AlertDialog.Builder(game).setTitle("Delete "+m.caption()+"?").setMessage("Only this shortcut will be removed.")
+            .setPositiveButton("Delete",(d,i)->{
+                release.run();shortcutModels.remove(m);saveShortcuts();
+                SharedPreferences.Editor ed=prefs.edit();
+                for(String k:prefs.getAll().keySet())if(k.equals("pos2_"+m.id+"x")||k.equals("pos2_"+m.id+"y")||k.equals("size3_"+m.id+"w")||k.equals("size3_"+m.id+"h")||k.startsWith("style4_"+m.id+"_"))ed.remove(k);
+                ed.apply();loadShortcuts();
+            }).setNegativeButton("Cancel",null).show();
+    }
+    private final class FunctionEditor {
+        final ArrayList<String> parts=new ArrayList<>();
+        final EditText label;
+        final TextView current;
+        FunctionEditor(LinearLayout body,Shortcut model){
+            heading(body,"Button function");
+            for(String part:model.function.split("\\+"))if(!part.isEmpty())parts.add(part);
+            label=new EditText(game);label.setSingleLine(true);label.setHint("Button label (optional)");label.setText(model.label);body.addView(label);
+            current=new TextView(game);current.setPadding(0,dp(5),0,dp(5));body.addView(current);
+            LinearLayout buttons=new LinearLayout(game);
+            Button add=new Button(game);add.setText("+ Key");buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));
+            Button remove=new Button(game);remove.setText("Remove last");buttons.addView(remove,new LinearLayout.LayoutParams(0,-2,1));
+            body.addView(buttons);
+            add.setOnClickListener(v->chooseCategory());
+            remove.setOnClickListener(v->{if(!parts.isEmpty())parts.remove(parts.size()-1);refresh();});
+            refresh();
+        }
+        void refresh(){current.setText(parts.isEmpty()?"No function selected":android.text.TextUtils.join(" + ",parts));}
+        void chooseCategory(){
+            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Punctuation","App actions"};
+            new AlertDialog.Builder(game).setTitle("Add key").setItems(groups,(d,i)->{
+                String[] keys;
+                switch(i){
+                    case 0:keys="A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 0 1 2 3 4 5 6 7 8 9".split(" ");break;
+                    case 1:keys=new String[]{"Ctrl","Shift","Alt","Win","Esc","Tab","Caps","Enter","Space","Back","Delete","Left","Up","Down","Right","Home","End","Page_up","Page_down","Insert"};break;
+                    case 2:keys=new String[]{"F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"};break;
+                    case 3:keys=new String[]{"LMB","RMB","MMB","Mouse4","Mouse5"};break;
+                    case 4:keys=new String[]{"-","=","[","]","\\",";","'",",",".","/","\u0060"};break;
+                    default:keys=new String[]{"Keyboard"};break;
+                }
+                new AlertDialog.Builder(game).setTitle(groups[i]).setItems(keys,(a,b)->{
+                    String k=keys[b];
+                    if(k.equals("Keyboard")){parts.clear();parts.add(k);}
+                    else{parts.remove("Keyboard");if(!parts.contains(k))parts.add(k);}
+                    refresh();
+                }).setNegativeButton("Cancel",null).show();
+            }).setNegativeButton("Cancel",null).show();
+        }
+        boolean commit(Shortcut model){
+            String f=android.text.TextUtils.join("+",parts);
+            if(f.isEmpty()||(!f.equalsIgnoreCase("Keyboard")&&parse(f)==null)){
+                Toast.makeText(game,"Select a valid function",Toast.LENGTH_SHORT).show();return false;
+            }
+            model.function=f;model.label=label.getText().toString().trim();return true;
+        }
+    }
+    private void addShortcut(){
+        Shortcut model=new Shortcut("shortcut_"+UUID.randomUUID(),"","");
+        LinearLayout body=column();FunctionEditor editor=new FunctionEditor(body,model);
+        AlertDialog dialog=new AlertDialog.Builder(game).setTitle("Add button").setView(body)
+            .setPositiveButton("Add",null).setNegativeButton("Cancel",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+            if(!editor.commit(model))return;
+            shortcutModels.add(model);saveShortcuts();loadShortcuts();dialog.dismiss();
+        }));dialog.show();
+    }
     private void menu() {
         release.run();
         String[] options={"Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            "Edit shortcut keys", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity"};
+            "Add button", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity"};
         new AlertDialog.Builder(game).setTitle("Remote input").setItems(options,(d,i)->{
             if(i==0)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
             else if(i==1){
-                EditText input=new EditText(game);input.setText(prefs.getString("shortcuts","Esc;Ctrl+C;Ctrl+V;Alt+Tab"));
-                new AlertDialog.Builder(game).setTitle("Keys separated by ;").setMessage("Example: Ctrl+S;LMB;RMB;MMB;Mouse4;Mouse5;Ctrl+LMB;Keyboard").setView(input)
-                    .setPositiveButton("Save",(a,b)->{prefs.edit().putString("shortcuts",input.getText().toString()).apply();loadShortcuts();}).setNegativeButton("Cancel",null).show();
+                addShortcut();
             }else if(i==2){
                 LinearLayout body=column();
                 SeekBar size=slider(body,"Size (dp)",150,prefs.getInt("shortcutSize",52));
