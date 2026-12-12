@@ -114,6 +114,7 @@ final class RemoteInputOverlay {
         keyboard.invalidate();
     }
     void releaseAll() {
+        for(View v:shortcuts)if(v instanceof Joystick)((Joystick)v).stop();
         for(int k:new ArrayList<>(held.keySet()))sender.send(k,false);
         held.clear();locked.clear();keyboard.cancelPointers();keyboard.invalidate();
     }
@@ -212,7 +213,8 @@ final class RemoteInputOverlay {
         Position p=(Position)v.getTag();
         LinearLayout body=column();
         Shortcut model=findShortcut(p.id);
-        FunctionEditor fn=model==null?null:new FunctionEditor(body,model);
+        FunctionEditor fn=model==null||model.isJoystick()?null:new FunctionEditor(body,model);
+        JoystickEditor joy=model!=null&&model.isJoystick()?new JoystickEditor(body,model):null;
         heading(body,"Position / size (px)");
         SeekBar x=slider(body,"X",layer.getWidth(),Math.round(v.getX()));
         SeekBar y=slider(body,"Y",layer.getHeight(),Math.round(v.getY()));
@@ -224,12 +226,13 @@ final class RemoteInputOverlay {
         CheckBox override=new CheckBox(game);override.setText("Individual alpha (override global)");override.setChecked(customAlpha(p));body.addView(override);
         SeekBar alpha=slider(body,"A",255,prefs.getInt("style4_"+p.id+"_a",255));
         alpha.setEnabled(override.isChecked());override.setOnCheckedChangeListener((box,checked)->alpha.setEnabled(checked));
-        AlertDialog.Builder builder=new AlertDialog.Builder(game).setTitle(v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
+        AlertDialog.Builder builder=new AlertDialog.Builder(game).setTitle(model!=null?model.caption():v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
             .setPositiveButton("Save",null).setNegativeButton("Cancel",null);
         if(model!=null)builder.setNeutralButton("Delete",(d,i)->confirmDelete(model));
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
                 if(fn!=null&&!fn.commit(model))return;
+                if(joy!=null&&!joy.commit(model))return;
                 resizeControl(v,w.getProgress(),h.getProgress());move(v,x.getProgress(),y.getProgress());save(v);
                 prefs.edit().putInt("style4_"+p.id+"_rgb",Color.rgb(red.getProgress(),green.getProgress(),blue.getProgress()))
                     .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress()).apply();applyStyle(v);
@@ -421,8 +424,14 @@ final class RemoteInputOverlay {
     private static final class Shortcut {
         final String id;
         String function, label;
+        String type="button";
+        String[] directions={"W","A","S","D"}; // up, left, down, right
+        boolean centerEnabled;
+        String center="LMB";
+        int speed=600, wheelSpeed=600;
+        boolean isJoystick(){return !type.equals("button");}
         Shortcut(String id,String function,String label){this.id=id;this.function=function;this.label=label;}
-        String caption(){return label.isEmpty()?function:label;}
+        String caption(){return label.isEmpty()?(isJoystick()?(type.equals("round")?"Round joystick":"D-pad"):function):label;}
     }
     private Shortcut findShortcut(String id){
         for(Shortcut m:shortcutModels)if(m.id.equals(id))return m;return null;
@@ -435,7 +444,16 @@ final class RemoteInputOverlay {
                 JSONArray rows=new JSONArray(saved);
                 for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);
                     String f=row.getString("function");
-                    if(f.equalsIgnoreCase("Keyboard")||parse(f)!=null)shortcutModels.add(new Shortcut(row.getString("id"),f,row.optString("label","")));
+                    String type=row.optString("type","button");
+                    if(type.equals("round")||type.equals("cross")){
+                        Shortcut m=new Shortcut(row.getString("id"),f,row.optString("label",""));m.type=type;
+                        JSONArray dirs=row.optJSONArray("directions");
+                        if(dirs!=null)for(int j=0;j<4;j++)m.directions[j]=dirs.optString(j,m.directions[j]);
+                        m.centerEnabled=row.optBoolean("centerEnabled",false);m.center=row.optString("center","LMB");
+                        m.speed=Math.max(1,Math.min(3000,row.optInt("speed",600)));
+                        m.wheelSpeed=Math.max(1,Math.min(2400,row.optInt("wheelSpeed",600)));
+                        shortcutModels.add(m);
+                    }else if(f.equalsIgnoreCase("Keyboard")||parse(f)!=null)shortcutModels.add(new Shortcut(row.getString("id"),f,row.optString("label","")));
                 }
                 return;
             }catch(JSONException e){shortcutModels.clear();}
@@ -451,15 +469,28 @@ final class RemoteInputOverlay {
         JSONArray rows=new JSONArray();
         for(Shortcut m:shortcutModels){
             JSONObject row=new JSONObject();
-            try{row.put("id",m.id);row.put("function",m.function);row.put("label",m.label);rows.put(row);}
+            try{row.put("id",m.id);row.put("function",m.function);row.put("label",m.label);row.put("type",m.type);
+                if(m.isJoystick()){
+                    JSONArray dirs=new JSONArray();for(String dir:m.directions)dirs.put(dir);
+                    row.put("directions",dirs);row.put("centerEnabled",m.centerEnabled);row.put("center",m.center);
+                    row.put("speed",m.speed);row.put("wheelSpeed",m.wheelSpeed);
+                }
+                rows.put(row);}
             catch(JSONException e){throw new IllegalStateException(e);}
         }
         prefs.edit().putString("shortcutModels5",rows.toString()).apply();
     }
     private void loadShortcuts() {
-        for(View v:shortcuts){layer.removeView(v);controls.remove(v);}shortcuts.clear();
+        for(View v:shortcuts){if(v instanceof Joystick)((Joystick)v).stop();layer.removeView(v);controls.remove(v);}shortcuts.clear();
         int i=0;
         for(Shortcut model:shortcutModels){
+            if(model.isJoystick()){
+                Joystick v=new Joystick(model);
+                addControl(v,model.id,120,120,model.type.equals("round")?.12f:.75f,.75f,null,null,true);
+                v.setOnTouchListener(null);
+                if(hidden)v.setVisibility(View.GONE);
+                shortcuts.add(v);i++;continue;
+            }
             boolean isKeyboard=model.function.equalsIgnoreCase("Keyboard");
             int[] keys=isKeyboard?null:parse(model.function);
             if(!isKeyboard&&keys==null)continue;
@@ -539,7 +570,7 @@ final class RemoteInputOverlay {
     private void menu() {
         release.run();
         String[] options={"Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            "Add button", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity"};
+            "Add button", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity","Add joystick"};
         new AlertDialog.Builder(game).setTitle("Remote input").setItems(options,(d,i)->{
             if(i==0)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
             else if(i==1){
@@ -560,10 +591,233 @@ final class RemoteInputOverlay {
                 for(View v:all){Position p=(Position)v.getTag();v.getLayoutParams().width=p.width;v.getLayoutParams().height=p.height;v.requestLayout();}
                 loadShortcuts();restoreAll();
             }else if(i==4)prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();
-            else keyboardOpacityDialog();
+            else if(i==5)keyboardOpacityDialog();
+            else addJoystick();
         }).show();
     }
 
+    private static final int MOVE_UP=-21,MOVE_LEFT=-22,MOVE_DOWN=-23,MOVE_RIGHT=-24,
+        WHEEL_UP=-25,WHEEL_LEFT=-26,WHEEL_DOWN=-27,WHEEL_RIGHT=-28;
+    private int joyCode(String name){
+        switch(name){
+            case "Mouse up":return MOVE_UP;case "Mouse left":return MOVE_LEFT;
+            case "Mouse down":return MOVE_DOWN;case "Mouse right":return MOVE_RIGHT;
+            case "Wheel up":return WHEEL_UP;case "Wheel left":return WHEEL_LEFT;
+            case "Wheel down":return WHEEL_DOWN;case "Wheel right":return WHEEL_RIGHT;
+            default:return key(name);
+        }
+    }
+    private int[] joyParse(String raw){
+        if(raw.isEmpty())return new int[0];
+        String[] parts=raw.split("\\+");int[] codes=new int[parts.length];
+        for(int i=0;i<parts.length;i++)codes[i]=joyCode(parts[i]);
+        return codes;
+    }
+    private static boolean continuous(int code){return code<=-21&&code>=-28;}
+    private final class DirectionEditor {
+        final ArrayList<String> actions=new ArrayList<>();
+        final Button button;
+        final String title;
+        DirectionEditor(LinearLayout body,String title,String value){
+            this.title=title;
+            if(!value.isEmpty())for(String action:value.split("\\+"))actions.add(action);
+            LinearLayout row=new LinearLayout(game);row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label=new TextView(game);label.setText(title);row.addView(label,new LinearLayout.LayoutParams(dp(72),-2));
+            button=new Button(game);button.setAllCaps(false);
+            row.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+            body.addView(row);button.setOnClickListener(v->editActions());refresh();
+        }
+        void refresh(){button.setText(actions.isEmpty()?"None":android.text.TextUtils.join(" + ",actions));}
+        String value(){return android.text.TextUtils.join("+",actions);}
+        void editActions(){
+            String[] options={"Add action","Remove last","Clear"};
+            new AlertDialog.Builder(game).setTitle(title+": "+value()).setItems(options,(d,i)->{
+                if(i==0)pick();
+                else if(i==1){if(!actions.isEmpty())actions.remove(actions.size()-1);refresh();}
+                else{actions.clear();refresh();}
+            }).setNegativeButton("Done",null).show();
+        }
+        void pick(){
+            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Mouse movement","Mouse wheel"};
+            new AlertDialog.Builder(game).setTitle(title+" — add").setItems(groups,(d,i)->{
+                String[] choices;
+                switch(i){
+                    case 0:choices="A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 0 1 2 3 4 5 6 7 8 9".split(" ");break;
+                    case 1:choices=new String[]{"Ctrl","Shift","Alt","Win","Esc","Tab","Caps","Enter","Space","Back","Delete","Left","Up","Down","Right","Home","End","Page_up","Page_down","Insert"};break;
+                    case 2:choices=new String[]{"F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"};break;
+                    case 3:choices=new String[]{"LMB","RMB","MMB","Mouse4","Mouse5"};break;
+                    case 4:choices=new String[]{"Mouse up","Mouse left","Mouse down","Mouse right"};break;
+                    default:choices=new String[]{"Wheel up","Wheel left","Wheel down","Wheel right"};break;
+                }
+                new AlertDialog.Builder(game).setTitle(groups[i]).setItems(choices,(a,b)->{if(!actions.contains(choices[b]))actions.add(choices[b]);refresh();}).setNegativeButton("Cancel",null).show();
+            }).setNegativeButton("Cancel",null).show();
+        }
+    }
+    private final class JoystickEditor {
+        final DirectionEditor[] dirs=new DirectionEditor[4];
+        final DirectionEditor center;
+        final CheckBox tap;
+        final SeekBar speed,wheelSpeed;
+        final android.widget.RadioGroup type;
+        final EditText label;
+        JoystickEditor(LinearLayout body,Shortcut model){
+            heading(body,"Joystick type");
+            type=new android.widget.RadioGroup(game);type.setOrientation(LinearLayout.HORIZONTAL);
+            android.widget.RadioButton round=new android.widget.RadioButton(game),cross=new android.widget.RadioButton(game);
+            round.setId(View.generateViewId());round.setText("Round");cross.setId(View.generateViewId());cross.setText("D-pad");
+            type.addView(round);type.addView(cross);type.check(model.type.equals("round")?round.getId():cross.getId());body.addView(type);
+            type.setTag(round.getId());
+            label=new EditText(game);label.setSingleLine(true);label.setHint("Label (optional)");label.setText(model.label);body.addView(label);
+            heading(body,"Direction mappings");
+            LinearLayout presets=new LinearLayout(game);String[] names={"WASD","Arrows","Mouse","Wheel"};
+            for(int i=0;i<names.length;i++){final int p=i;Button b=new Button(game);b.setText(names[i]);b.setTextSize(11);b.setPadding(0,0,0,0);
+                presets.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->preset(p));}
+            body.addView(presets);
+            String[] titles={"↑ Up","← Left","↓ Down","→ Right"};
+            for(int i=0;i<4;i++)dirs[i]=new DirectionEditor(body,titles[i],model.directions[i]);
+            tap=new CheckBox(game);tap.setText("Enable center tap");tap.setChecked(model.centerEnabled);body.addView(tap);
+            center=new DirectionEditor(body,"Center",model.center);center.button.setEnabled(tap.isChecked());
+            tap.setOnCheckedChangeListener((b,c)->center.button.setEnabled(c));
+            heading(body,"Continuous input speed");
+            speed=slider(body,"Mouse / sec",3000,model.speed);
+            wheelSpeed=slider(body,"Wheel / sec",2400,model.wheelSpeed);
+        }
+        void preset(int p){
+            String[][] all={{"W","A","S","D"},{"Up","Left","Down","Right"},
+                {"Mouse up","Mouse left","Mouse down","Mouse right"},{"Wheel up","Wheel left","Wheel down","Wheel right"}};
+            for(int i=0;i<4;i++){dirs[i].actions.clear();dirs[i].actions.add(all[p][i]);dirs[i].refresh();}
+        }
+        boolean commit(Shortcut m){
+            m.type=type.getCheckedRadioButtonId()==(Integer)type.getTag()?"round":"cross";
+            m.label=label.getText().toString().trim();
+            for(int i=0;i<4;i++)m.directions[i]=dirs[i].value();
+            m.centerEnabled=tap.isChecked();m.center=center.value();
+            m.speed=Math.max(1,speed.getProgress());m.wheelSpeed=Math.max(1,wheelSpeed.getProgress());
+            return true;
+        }
+    }
+    private void addJoystick(){
+        Shortcut model=new Shortcut("joystick_"+UUID.randomUUID(),"","");model.type="round";
+        LinearLayout body=column();JoystickEditor editor=new JoystickEditor(body,model);
+        new AlertDialog.Builder(game).setTitle("Add joystick").setView(scroll(body))
+            .setPositiveButton("Add",(d,i)->{editor.commit(model);shortcutModels.add(model);saveShortcuts();loadShortcuts();})
+            .setNegativeButton("Cancel",null).show();
+    }
+    private final class Joystick extends View {
+        final Shortcut model;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final int[][] codes=new int[4][];
+        final java.util.LinkedHashSet<Integer> active=new java.util.LinkedHashSet<>();
+        final float[] strength=new float[4];
+        int pointer=-1;
+        float nx,ny,rx,ry,rw,rhw;
+        long began,lastTick;
+        boolean tapCandidate;
+        final Runnable ticker=new Runnable(){public void run(){
+            if(pointer<0)return;
+            long now=android.os.SystemClock.uptimeMillis();
+            float dt=Math.min(0.05f,Math.max(0,(now-lastTick)/1000f));lastTick=now;
+            float[] v=vector();
+            rx+=v[0]*model.speed*dt;ry+=v[1]*model.speed*dt;
+            rw+=v[2]*model.wheelSpeed*dt;rhw+=v[3]*model.wheelSpeed*dt;
+            int dx=(int)rx,dy=(int)ry,w=(int)rw,hw=(int)rhw;
+            rx-=dx;ry-=dy;rw-=w;rhw-=hw;
+            game.sendOverlayMotion(dx,dy,w,hw);
+            postDelayed(this,16);
+        }};
+        Joystick(Shortcut model){
+            super(game);this.model=model;setClickable(true);setFocusable(false);setContentDescription(model.caption());
+            for(int i=0;i<4;i++)codes[i]=joyParse(model.directions[i]);
+        }
+        private void applyVector(float[] v,int k,float amount){
+            switch(k){
+                case MOVE_UP:v[1]-=amount;break;case MOVE_DOWN:v[1]+=amount;break;
+                case MOVE_LEFT:v[0]-=amount;break;case MOVE_RIGHT:v[0]+=amount;break;
+                case WHEEL_UP:v[2]+=amount;break;case WHEEL_DOWN:v[2]-=amount;break;
+                case WHEEL_LEFT:v[3]-=amount;break;case WHEEL_RIGHT:v[3]+=amount;break;
+            }
+        }
+        float[] vector(){
+            float[] v=new float[4];
+            for(int i=0;i<4;i++)if(strength[i]>0)for(int k:codes[i])if(continuous(k))applyVector(v,k,strength[i]);
+            float len=(float)Math.hypot(v[0],v[1]);if(len>1){v[0]/=len;v[1]/=len;}
+            v[2]=clamp(v[2],-1,1);v[3]=clamp(v[3],-1,1);return v;
+        }
+        void update(float x,float y){
+            float hw=Math.max(1,getWidth()/2f),hh=Math.max(1,getHeight()/2f);
+            nx=clamp((x-hw)/hw,-1,1);ny=clamp((y-hh)/hh,-1,1);
+            float len=(float)Math.hypot(nx,ny);
+            if(len>1){nx/=len;ny/=len;len=1;}
+            java.util.Arrays.fill(strength,0);
+            if(len>.28f){
+                tapCandidate=false;
+                float ax=Math.abs(nx),ay=Math.abs(ny);
+                boolean horizontal=ax>=ay*.4142f,vertical=ay>=ax*.4142f;
+                boolean round=model.type.equals("round");
+                if(horizontal)strength[nx<0?1:3]=round?ax:1;
+                if(vertical)strength[ny<0?0:2]=round?ay:1;
+            }
+            java.util.LinkedHashSet<Integer> next=new java.util.LinkedHashSet<>();
+            for(int i=0;i<4;i++)if(strength[i]>0)for(int k:codes[i])if(k!=0&&!continuous(k))next.add(k);
+            ArrayList<Integer> old=new ArrayList<>(active);
+            for(int i=old.size()-1;i>=0;i--){int k=old.get(i);if(!next.contains(k)){up(k);active.remove(k);}}
+            for(int k:next)if(active.add(k))down(k);
+            invalidate();
+        }
+        void stop(){
+            removeCallbacks(ticker);pointer=-1;nx=ny=rx=ry=rw=rhw=0;tapCandidate=false;
+            java.util.Arrays.fill(strength,0);
+            ArrayList<Integer> old=new ArrayList<>(active);
+            for(int i=old.size()-1;i>=0;i--)up(old.get(i));
+            active.clear();invalidate();
+        }
+        void centerTap(){
+            int[] actions=joyParse(model.center);
+            float[] v=new float[4];
+            for(int k:actions){if(continuous(k))applyVector(v,k,1);else down(k);}
+            game.sendOverlayMotion((int)(v[0]*model.speed*.08f),(int)(v[1]*model.speed*.08f),(int)(v[2]*120),(int)(v[3]*120));
+            for(int i=actions.length-1;i>=0;i--)if(!continuous(actions[i]))up(actions[i]);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e){
+            int a=e.getActionMasked(),i=e.getActionIndex();
+            if(a==MotionEvent.ACTION_DOWN){
+                pointer=e.getPointerId(0);began=lastTick=android.os.SystemClock.uptimeMillis();tapCandidate=true;
+                update(e.getX(),e.getY());post(ticker);return true;
+            }
+            if(a==MotionEvent.ACTION_MOVE){int n=e.findPointerIndex(pointer);if(n>=0)update(e.getX(n),e.getY(n));}
+            if(a==MotionEvent.ACTION_UP||(a==MotionEvent.ACTION_POINTER_UP&&e.getPointerId(i)==pointer)){
+                boolean tap=pointer>=0&&tapCandidate&&model.centerEnabled&&android.os.SystemClock.uptimeMillis()-began<400;
+                stop();if(tap)centerTap();
+            }else if(a==MotionEvent.ACTION_CANCEL)stop();
+            return true;
+        }
+        @Override protected void onDetachedFromWindow(){stop();super.onDetachedFromWindow();}
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);float w=getWidth(),h=getHeight(),cx=w/2,cy=h/2;
+            int color=buttonRgb(this);paint.setStyle(Paint.Style.FILL);paint.setColor(color);
+            boolean round=model.type.equals("round");
+            if(round){
+                c.drawOval(1,1,w-1,h-1,paint);
+                paint.setColor(0xffb0b9c6);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));
+                c.drawOval(w*.12f,h*.12f,w*.88f,h*.88f,paint);paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xff79899d);
+                float tx=cx+nx*w*.28f,ty=cy+ny*h*.28f;
+                c.drawOval(tx-w*.19f,ty-h*.19f,tx+w*.19f,ty+h*.19f,paint);
+            }else{
+                float left=w/3, right=2*w/3,top=h/3,bottom=2*h/3;
+                c.drawRoundRect(left,0,right,h,dp(5),dp(5),paint);
+                c.drawRoundRect(0,top,w,bottom,dp(5),dp(5),paint);
+                float[][] rects={{left,0,right,top},{0,top,left,bottom},{left,bottom,right,h},{right,top,w,bottom}};
+                for(int i=0;i<4;i++){float[] r=rects[i];paint.setColor(strength[i]>0?0xff7898bb:color);
+                    c.drawRoundRect(r[0]+1,r[1]+1,r[2]-1,r[3]-1,dp(3),dp(3),paint);}
+                paint.setColor(0xff9ca9b7);paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(w,h)*.19f);
+                String[] arrows={"↑","←","↓","→"};
+                for(int i=0;i<4;i++){float[] r=rects[i];c.drawText(arrows[i],(r[0]+r[2])/2,(r[1]+r[3])/2-(paint.ascent()+paint.descent())/2,paint);}
+            }
+            if(model.centerEnabled){paint.setColor(0xffd7e0e8);c.drawCircle(cx,cy,Math.min(w,h)*.035f,paint);}
+            if(!model.label.isEmpty()){paint.setColor(Color.WHITE);paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(dp(14),Math.min(w,h)*.13f));c.drawText(model.label,cx,cy-(paint.ascent()+paint.descent())/2,paint);}
+        }
+    }
     private void keyboardOpacityDialog(){
         LinearLayout body=column();
         SeekBar bg=slider(body,"Background A",255,prefs.getInt("kb4_bg",217));
