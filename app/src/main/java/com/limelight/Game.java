@@ -148,6 +148,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return true;
     }
 
+    // Relative joystick movement and high-resolution wheel input.
+    void sendOverlayMotion(int dx,int dy,int wheel,int hWheel) {
+        if (!connected || conn == null) return;
+        if (dx != 0 || dy != 0) {
+            if (prefConfig.absoluteMouseMode && streamView.getWidth()>0 && streamView.getHeight()>0)
+                conn.sendMouseMoveAsMousePosition((short)dx,(short)dy,(short)streamView.getWidth(),(short)streamView.getHeight());
+            else conn.sendMouseMove((short)dx,(short)dy);
+        }
+        if (wheel != 0) conn.sendMouseHighResScroll((short)wheel);
+        if (hWheel != 0) conn.sendMouseHighResHScroll((short)hWheel);
+    }
+
     private void sendOverlayInput(int key, boolean down) {
         if (!connected || conn == null) return;
         if (key >= 0) {
