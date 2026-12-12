@@ -60,6 +60,7 @@ final class RemoteInputOverlay {
     RemoteInputOverlay(Game game, FrameLayout root, Sender sender, Runnable release) {
         this.game=game; this.sender=sender; this.release=release;
         prefs=game.getSharedPreferences("RemoteInput", Context.MODE_PRIVATE);
+        initTemplates();
         // Controls must be siblings of StreamView, not inside a full-screen child.
         // A full-screen child with an existing touch target can swallow subsequent fingers.
         layer=root;
@@ -90,7 +91,7 @@ final class RemoteInputOverlay {
         editButton=button("✥");
         editButton.setContentDescription("Edit button positions");
         addControl(editButton,"edit",40,36,.91f,0,()->setEditing(!editing),null,true);
-        readShortcuts();initTemplates();loadShortcuts();
+        readShortcuts();loadShortcuts();
         layer.addOnLayoutChangeListener((v,l,t,right,b,ol,ot,or,ob)->{
             if(right-l!=or-ol || b-t!=ob-ot)restoreAll();
         });
@@ -784,23 +785,21 @@ final class RemoteInputOverlay {
         }
         settings.put("shortcutModels5",rows.toString());settings.put("shortcutAlpha",.85);settings.put("volumeMouse",false);return out;
     }
-    private void initTemplates(){
-        activeTemplate=prefs.getString(ACTIVE_TEMPLATE,"default-desktop");
-        try{
-            JSONArray arr=new JSONArray(prefs.getString(TEMPLATE_STORE,"[]"));
-            for(int i=0;i<arr.length();i++){JSONObject t=arr.getJSONObject(i);if(!t.optString("id").isEmpty()&&t.optJSONObject("settings")!=null)templates.add(t);}
-        }catch(JSONException e){templates.clear();}
-        if(templates.isEmpty()){
-            activeTemplate="default-desktop";templates.add(snapshot(activeTemplate,"Desktop"));
-            try{templates.add(defaultXboxTemplate());}catch(JSONException e){throw new IllegalStateException(e);}
-        }else if(findTemplate(activeTemplate)==null){activeTemplate=templates.get(0).optString("id");}
-        persistTemplates();
+    private JSONObject bundledTemplate(String id) throws JSONException {
+        try(java.io.InputStream in=game.getAssets().open("remote_templates/"+id+".json");
+            java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
+            byte[] buffer=new byte[4096];int n;
+            while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+            return validateTemplate(new String(out.toByteArray(),java.nio.charset.StandardCharsets.UTF_8));
+        }catch(java.io.IOException e){throw new JSONException("Missing bundled template: "+id);}
     }
-    private void applyTemplate(JSONObject t){applyTemplate(t,true);}
-    private void applyTemplate(JSONObject t,boolean notify){
-        JSONObject settings=t.optJSONObject("settings");if(settings==null)return;
-        release.run();
-        SharedPreferences.Editor ed=prefs.edit();
+    private boolean builtInTemplate(String id){return "default-desktop".equals(id)||"default-xbox".equals(id);}
+    private void normalizePresetEdit(JSONObject settings) throws JSONException {
+        settings.put("anchor11_edit_point",1);settings.put("anchor11_edit_w",59);settings.put("anchor11_edit_h",43);
+        settings.put("anchor11_edit_x",-30);settings.put("anchor11_edit_y",18);
+        settings.put("size3_editw",dp(59));settings.put("size3_edith",dp(43));
+    }
+    private void writeTemplatePrefs(JSONObject settings,SharedPreferences.Editor ed){
         for(String k:prefs.getAll().keySet())if(templatePref(k))ed.remove(k);
         java.util.Iterator<String> keys=settings.keys();
         while(keys.hasNext()){
@@ -812,6 +811,48 @@ final class RemoteInputOverlay {
                 else ed.putInt(k,((Number)val).intValue());
             }
         }
+    }
+    private void initTemplates(){
+        activeTemplate=prefs.getString(ACTIVE_TEMPLATE,"default-desktop");
+        try{
+            JSONArray arr=new JSONArray(prefs.getString(TEMPLATE_STORE,"[]"));
+            for(int i=0;i<arr.length();i++){JSONObject t=arr.getJSONObject(i);if(!t.optString("id").isEmpty()&&t.optJSONObject("settings")!=null)templates.add(t);}
+        }catch(JSONException e){templates.clear();}
+        if(templates.isEmpty()){
+            boolean hasLegacy=false;
+            for(String k:prefs.getAll().keySet())if(templatePref(k)){hasLegacy=true;break;}
+            activeTemplate="default-desktop";
+            try{
+                JSONObject desktop=bundledTemplate("default-desktop"),xbox=bundledTemplate("default-xbox");
+                if(hasLegacy)desktop=snapshot(activeTemplate,"Desktop");
+                templates.add(desktop);templates.add(xbox);
+                if(!hasLegacy){SharedPreferences.Editor ed=prefs.edit();writeTemplatePrefs(desktop.getJSONObject("settings"),ed);ed.apply();}
+            }catch(JSONException e){
+                templates.clear();templates.add(snapshot(activeTemplate,"Desktop"));
+                try{templates.add(defaultXboxTemplate());}catch(JSONException ex){throw new IllegalStateException(ex);}
+            }
+        }else if(findTemplate(activeTemplate)==null){activeTemplate=templates.get(0).optString("id");}
+        // Upgrade built-in layouts once without replacing users' saved mappings.
+        if(!prefs.getBoolean("presetEditNormalized15",false)){
+            try{
+                for(JSONObject t:templates)if(builtInTemplate(t.optString("id")))normalizePresetEdit(t.getJSONObject("settings"));
+                SharedPreferences.Editor ed=prefs.edit();
+                if(builtInTemplate(activeTemplate)){
+                    ed.putInt("anchor11_edit_point",1).putFloat("anchor11_edit_w",59f).putFloat("anchor11_edit_h",43f)
+                        .putFloat("anchor11_edit_x",-30f).putFloat("anchor11_edit_y",18f)
+                        .putInt("size3_editw",dp(59)).putInt("size3_edith",dp(43));
+                }
+                ed.putBoolean("presetEditNormalized15",true).apply();
+            }catch(JSONException e){throw new IllegalStateException(e);}
+        }
+        persistTemplates();
+    }
+    private void applyTemplate(JSONObject t){applyTemplate(t,true);}
+    private void applyTemplate(JSONObject t,boolean notify){
+        JSONObject settings=t.optJSONObject("settings");if(settings==null)return;
+        release.run();
+        SharedPreferences.Editor ed=prefs.edit();
+        writeTemplatePrefs(settings,ed);
         activeTemplate=t.optString("id");ed.putString(ACTIVE_TEMPLATE,activeTemplate).apply();
         if(editing)setEditing(false);
         readShortcuts();
