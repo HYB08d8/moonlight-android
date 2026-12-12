@@ -129,6 +129,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
     private final PreferenceConfiguration prefConfig;
     private short currentControllers, initialControllers;
+    private boolean customPadActive;
+    private int customPadButtons;
+    private byte customPadLT,customPadRT;
 
     public ControllerHandler(Activity activityContext, NvConnection conn, GameGestures gestures, PreferenceConfiguration prefConfig) {
         this.activityContext = activityContext;
@@ -211,6 +214,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // currentControllers set which will allow them to properly unplug
         // if they are removed.
         initialControllers = getAttachedControllerMask(activityContext);
+        customPadActive=activityContext.getSharedPreferences("RemoteInput",android.content.Context.MODE_PRIVATE).getString("shortcutModels5","").contains("Xbox ");
 
         // Register ourselves for input device notifications
         inputManager.registerInputDeviceListener(this, null);
@@ -1076,7 +1080,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
     private short getActiveControllerMask() {
         if (prefConfig.multiController) {
-            return (short)(currentControllers | initialControllers | (prefConfig.onscreenController ? 1 : 0));
+            return (short)(currentControllers | initialControllers | ((prefConfig.onscreenController || customPadActive) ? 1 : 0));
         }
         else {
             // Only Player 1 is active with multi-controller disabled
@@ -1250,7 +1254,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
         }
         if (defaultContext.controllerNumber == controllerNumber) {
-            inputMap |= defaultContext.inputMap;
+            inputMap |= defaultContext.inputMap | customPadButtons;
+            leftTrigger=maxByMagnitude(leftTrigger,customPadLT);
+            rightTrigger=maxByMagnitude(rightTrigger,customPadRT);
             leftTrigger |= maxByMagnitude(leftTrigger, defaultContext.leftTrigger);
             rightTrigger |= maxByMagnitude(rightTrigger, defaultContext.rightTrigger);
             leftStickX |= maxByMagnitude(leftStickX, defaultContext.leftStickX);
@@ -2782,6 +2788,18 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // devices, so we just send them all and deal with some duplicates.
         sendControllerInputPacket(context);
         return true;
+    }
+
+    public void reportCustomPadState(int buttons,byte lt,byte rt) {
+        boolean announce=!customPadActive;
+        customPadActive=true;customPadButtons=buttons;customPadLT=lt;customPadRT=rt;
+        if(announce)conn.sendControllerArrivalEvent((byte)0,getActiveControllerMask(),MoonBridge.LI_CTYPE_XBOX,
+                ControllerPacket.A_FLAG|ControllerPacket.B_FLAG|ControllerPacket.X_FLAG|ControllerPacket.Y_FLAG|
+                ControllerPacket.UP_FLAG|ControllerPacket.DOWN_FLAG|ControllerPacket.LEFT_FLAG|ControllerPacket.RIGHT_FLAG|
+                ControllerPacket.LB_FLAG|ControllerPacket.RB_FLAG|ControllerPacket.PLAY_FLAG|ControllerPacket.BACK_FLAG|
+                ControllerPacket.LS_CLK_FLAG|ControllerPacket.RS_CLK_FLAG|ControllerPacket.SPECIAL_BUTTON_FLAG,
+                MoonBridge.LI_CCAP_ANALOG_TRIGGERS);
+        sendControllerInputPacket(defaultContext);
     }
 
     public void reportOscState(int buttonFlags,
