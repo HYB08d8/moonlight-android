@@ -46,6 +46,11 @@ final class RemoteInputOverlay {
     private final View eye;
     private TextView editButton, keyboardButton;
     private boolean editing, hidden, keyboardOpen, caps, korean;
+    private View editTarget;
+    private int editPointer=-1, pinchPointer=-1;
+    private boolean editDragged, editCorner, editPinch;
+    private float editX,editY,editOX,editOY,editW,editH,pinchDX,pinchDY,pinchCX,pinchCY;
+    private long editStarted;
     private int dp(float n) { return Math.round(n * game.getResources().getDisplayMetrics().density); }
     private static float clamp(float n,float min,float max) { return Math.max(min,Math.min(Math.max(min,max),n)); }
 
@@ -131,6 +136,7 @@ final class RemoteInputOverlay {
         }
         v.setX(clamp(prefs.getFloat("pos2_"+p.id+"x",p.x),0,1)*Math.max(0,layer.getWidth()-w));
         v.setY(clamp(prefs.getFloat("pos2_"+p.id+"y",p.y),0,1)*Math.max(0,layer.getHeight()-h));
+        if(findShortcut(p.id)!=null&&!prefs.contains("pos2_"+p.id+"x"))save(v);
     }
     private void save(View v) {
         Position p=(Position)v.getTag();
@@ -230,6 +236,98 @@ final class RemoteInputOverlay {
                 if(model!=null){saveShortcuts();loadShortcuts();}dialog.dismiss();
             }));dialog.show();
     }
+    // Edit gestures are routed before Android splits pointers among sibling views.
+    // This lets a second finger begin just outside a small button without going to the PC.
+    private float editLocalX(MotionEvent e,int i){
+        int[] pos=new int[2];layer.getLocationOnScreen(pos);
+        return e.getRawX()-e.getX(0)+e.getX(i)-pos[0];
+    }
+    private float editLocalY(MotionEvent e,int i){
+        int[] pos=new int[2];layer.getLocationOnScreen(pos);
+        return e.getRawY()-e.getY(0)+e.getY(i)-pos[1];
+    }
+    private View editHit(float x,float y){
+        for(int i=layer.getChildCount()-1;i>=0;i--){
+            View v=layer.getChildAt(i);
+            if(v.getVisibility()!=View.VISIBLE||x<v.getX()||y<v.getY()||x>=v.getX()+v.getWidth()||y>=v.getY()+v.getHeight())continue;
+            if(v==keyboard)return null;
+            if(v==eye||controls.contains(v))return v;
+        }
+        return null;
+    }
+    private void editBaseline(MotionEvent e,int i){
+        editX=editLocalX(e,i);editY=editLocalY(e,i);
+        editOX=editTarget.getX();editOY=editTarget.getY();
+        editW=editTarget.getLayoutParams().width;editH=editTarget.getLayoutParams().height;
+    }
+    private void beginPinch(MotionEvent e,int i,int j){
+        editBaseline(e,i);
+        float x=editLocalX(e,j),y=editLocalY(e,j);
+        pinchDX=Math.abs(x-editX);pinchDY=Math.abs(y-editY);
+        pinchCX=(x+editX)/2;pinchCY=(y+editY)/2;
+        editPinch=true;editDragged=true;
+    }
+    private void pinchResize(MotionEvent e,int i,int j){
+        float x1=editLocalX(e,i),y1=editLocalY(e,i),x2=editLocalX(e,j),y2=editLocalY(e,j);
+        float dx=Math.abs(x2-x1),dy=Math.abs(y2-y1);
+        float base=(float)Math.hypot(pinchDX,pinchDY);
+        float uniform=(float)Math.hypot(dx,dy)/Math.max(dp(8),base);
+        // Diagonal pinch controls both axes independently. For a nearly horizontal
+        // or vertical start, use a uniform scale instead of unstable division.
+        float sx=pinchDX>=dp(8)?dx/pinchDX:uniform;
+        float sy=pinchDY>=dp(8)?dy/pinchDY:uniform;
+        float w=clamp(editW*sx,Math.min(dp(20),layer.getWidth()),layer.getWidth());
+        float h=clamp(editH*sy,Math.min(dp(20),layer.getHeight()),layer.getHeight());
+        float cx=editOX+editW/2+(x1+x2)/2-pinchCX;
+        float cy=editOY+editH/2+(y1+y2)/2-pinchCY;
+        resizeControl(editTarget,w,h);move(editTarget,cx-w/2,cy-h/2);save(editTarget);
+    }
+    boolean handleEditTouch(MotionEvent e){
+        int action=e.getActionMasked(),i=e.getActionIndex();
+        if(action==MotionEvent.ACTION_DOWN){
+            editTarget=null;
+            if(!editing)return false;
+            editTarget=editHit(editLocalX(e,0),editLocalY(e,0));
+            if(editTarget==null)return false;
+            editPointer=e.getPointerId(0);pinchPointer=-1;
+            editDragged=editPinch=false;editStarted=e.getEventTime();
+            editBaseline(e,0);
+            editCorner=editX-editOX>editW-Math.min(dp(14),editW*.35f)&&editY-editOY>editH-Math.min(dp(14),editH*.35f);
+            return true;
+        }
+        if(editTarget==null)return false;
+        if(action==MotionEvent.ACTION_POINTER_DOWN&&pinchPointer<0){
+            int first=e.findPointerIndex(editPointer);
+            if(first>=0){pinchPointer=e.getPointerId(i);beginPinch(e,first,i);}
+        }else if(action==MotionEvent.ACTION_MOVE){
+            int first=e.findPointerIndex(editPointer),second=e.findPointerIndex(pinchPointer);
+            if(first>=0&&second>=0&&editPinch)pinchResize(e,first,second);
+            else if(first>=0){
+                float dx=editLocalX(e,first)-editX,dy=editLocalY(e,first)-editY;
+                if(Math.abs(dx)+Math.abs(dy)>dp(4))editDragged=true;
+                if(editDragged){
+                    if(editCorner)resizeControl(editTarget,Math.min(editW+dx,layer.getWidth()-editOX),Math.min(editH+dy,layer.getHeight()-editOY));
+                    else move(editTarget,editOX+dx,editOY+dy);
+                }
+            }
+        }else if(action==MotionEvent.ACTION_POINTER_UP){
+            int id=e.getPointerId(i);
+            if(id==editPointer||id==pinchPointer){
+                int keep=id==editPointer?pinchPointer:editPointer;
+                int k=e.findPointerIndex(keep);
+                editPointer=keep;pinchPointer=-1;editPinch=false;editCorner=false;
+                if(k>=0)editBaseline(e,k);
+            }
+        }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+            View target=editTarget;editTarget=null;editPointer=pinchPointer=-1;
+            if(editDragged)save(target);
+            else if(action==MotionEvent.ACTION_UP){
+                if(target==editButton&&e.getEventTime()-editStarted<500)setEditing(false);
+                else coordinateDialog(target);
+            }
+        }
+        return true;
+    }
     private void bindControl(View v,Runnable action,int[] keys) {
         v.setOnTouchListener(new View.OnTouchListener(){
             float x,y,ox,oy,ow,oh;boolean moving,dragged,pressed,resizingControl;int pointer=-1;long started;
@@ -266,7 +364,7 @@ final class RemoteInputOverlay {
     }
     private void setEditing(boolean value) {
         release.run();editing=value;editButton.setText(editing?"✓":"✥");
-        if(editing)Toast.makeText(game,"Drag to move; lower-right to resize; tap for geometry and color. Hold ✓ to edit it.",Toast.LENGTH_SHORT).show();
+        if(editing)Toast.makeText(game,"Drag to move; pinch or drag lower-right to resize; tap to edit. Hold ✓ to edit it.",Toast.LENGTH_SHORT).show();
     }
     private void toggleHidden() {
         release.run();hidden=!hidden;
