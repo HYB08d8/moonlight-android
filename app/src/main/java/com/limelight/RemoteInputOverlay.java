@@ -9,6 +9,9 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -68,9 +71,7 @@ final class RemoteInputOverlay {
             final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c) {
                 float w=getWidth(),h=getHeight(),cx=w/2,cy=h/2;
-                p.setColor(buttonRgb(this));p.setStyle(Paint.Style.FILL);
-                c.drawRoundRect(0,0,w,h,dp(6),dp(6),p);
-                p.setColor(Color.WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1.8f));
+                p.setColor(withAlpha(Color.WHITE,buttonAlpha(this)));p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1.8f));
                 Path path=new Path();path.moveTo(w*.18f,cy);path.quadTo(cx,h*.13f,w*.82f,cy);
                 path.quadTo(cx,h*.87f,w*.18f,cy);path.close();c.drawPath(path,p);
                 c.drawCircle(cx,cy,h*.12f,p);
@@ -169,12 +170,46 @@ final class RemoteInputOverlay {
         if(p==null)return 0xff222c37;
         return prefs.getInt("style4_"+p.id+"_rgb",p.id.equals("eye")?0xff222c37:0xff2c3440)|0xff000000;
     }
+    private int globalOutlineAlpha(){return prefs.getInt("globalOutlineAlpha9",255);}
+    private int buttonAlpha(View v){Position p=(Position)v.getTag();return customAlpha(p)?prefs.getInt("style4_"+p.id+"_a",255):globalAlpha();}
+    private int withAlpha(int color,int a){return (color&0x00ffffff)|(Math.max(0,Math.min(255,a))<<24);}
+    private String styleKey(View v){return "style4_"+((Position)v.getTag()).id+"_";}
+    private boolean outlineEnabled(View v){return prefs.getBoolean(styleKey(v)+"outline",false);}
+    private int outlineColor(View v){
+        String k=styleKey(v);
+        return withAlpha(prefs.getInt(k+"outlineRgb",Color.WHITE),prefs.getBoolean(k+"outlineOverride",false)?prefs.getInt(k+"outlineA",255):globalOutlineAlpha());
+    }
+    private float outlineWidth(View v){return dp(prefs.getInt(styleKey(v)+"outlineWidth",2));}
+    private float radius(View v,float w,float h){
+        int value=prefs.getInt(styleKey(v)+"roundness",-1);
+        return value<0?Math.min(dp(5),Math.min(w,h)/2):Math.min(w,h)*value/200f;
+    }
+    private void drawRectStyle(Canvas c,View v,float w,float h,boolean fill,boolean outline){
+        Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        float radius=radius(v,w,h);
+        if(fill){
+            p.setColor(withAlpha(buttonRgb(v),buttonAlpha(v)));p.setStyle(Paint.Style.FILL);
+            c.drawRoundRect(0,0,w,h,radius,radius,p);
+        }
+        if(outline&&outlineEnabled(v)){
+            float stroke=Math.min(outlineWidth(v),Math.min(w,h));
+            float inset=stroke/2;
+            p.setColor(outlineColor(v));p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(stroke);
+            float r=Math.max(0,radius-inset);
+            c.drawRoundRect(inset,inset,w-inset,h-inset,r,r,p);
+        }
+    }
     private void applyStyle(View v){
-        Position p=(Position)v.getTag();
-        int a=customAlpha(p)?prefs.getInt("style4_"+p.id+"_a",255):globalAlpha();
-        v.setAlpha(clamp(a,0,255)/255f);
-        if(v instanceof TextView){
-            GradientDrawable bg=new GradientDrawable();bg.setColor(buttonRgb(v));bg.setCornerRadius(dp(5));v.setBackground(bg);
+        // Never fade the entire View: fill/text and stroke have independent alpha.
+        v.setAlpha(1f);
+        if(v instanceof TextView||v==eye){
+            v.setBackground(new Drawable(){
+                @Override public void draw(Canvas c){c.save();c.translate(getBounds().left,getBounds().top);drawRectStyle(c,v,getBounds().width(),getBounds().height(),true,true);c.restore();}
+                @Override public void setAlpha(int alpha){}
+                @Override public void setColorFilter(ColorFilter cf){}
+                @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+            });
+            if(v instanceof TextView)((TextView)v).setTextColor(withAlpha(Color.WHITE,buttonAlpha(v)));
         }
         v.invalidate();
     }
@@ -226,6 +261,18 @@ final class RemoteInputOverlay {
         CheckBox override=new CheckBox(game);override.setText("Individual alpha (override global)");override.setChecked(customAlpha(p));body.addView(override);
         SeekBar alpha=slider(body,"A",255,prefs.getInt("style4_"+p.id+"_a",255));
         alpha.setEnabled(override.isChecked());override.setOnCheckedChangeListener((box,checked)->alpha.setEnabled(checked));
+        heading(body,"Shape / outline");
+        int savedRound=prefs.getInt(styleKey(v)+"roundness",-1);
+        int defaultRound=Math.round(200f*dp(5)/Math.max(1,Math.min(v.getLayoutParams().width,v.getLayoutParams().height)));
+        SeekBar rounding=slider(body,"Roundness %",100,savedRound<0?defaultRound:savedRound);
+        CheckBox border=new CheckBox(game);border.setText("Enable outline");border.setChecked(outlineEnabled(v));body.addView(border);
+        int borderRgb=prefs.getInt(styleKey(v)+"outlineRgb",Color.WHITE);
+        SeekBar or=slider(body,"Outline R",255,Color.red(borderRgb)),og=slider(body,"Outline G",255,Color.green(borderRgb)),ob=slider(body,"Outline B",255,Color.blue(borderRgb));
+        CheckBox borderOverride=new CheckBox(game);borderOverride.setText("Individual outline alpha");borderOverride.setChecked(prefs.getBoolean(styleKey(v)+"outlineOverride",false));body.addView(borderOverride);
+        SeekBar oa=slider(body,"Outline A",255,prefs.getInt(styleKey(v)+"outlineA",255));
+        SeekBar ow=slider(body,"Stroke (dp)",12,prefs.getInt(styleKey(v)+"outlineWidth",2));
+        Runnable enableBorder=()->{boolean on=border.isChecked();or.setEnabled(on);og.setEnabled(on);ob.setEnabled(on);ow.setEnabled(on);borderOverride.setEnabled(on);oa.setEnabled(on&&borderOverride.isChecked());};
+        border.setOnCheckedChangeListener((b,c)->enableBorder.run());borderOverride.setOnCheckedChangeListener((b,c)->enableBorder.run());enableBorder.run();
         AlertDialog.Builder builder=new AlertDialog.Builder(game).setTitle(model!=null?model.caption():v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
             .setPositiveButton("Save",null).setNegativeButton("Cancel",null);
         if(model!=null)builder.setNeutralButton("Delete",(d,i)->confirmDelete(model));
@@ -235,7 +282,11 @@ final class RemoteInputOverlay {
                 if(joy!=null&&!joy.commit(model))return;
                 resizeControl(v,w.getProgress(),h.getProgress());move(v,x.getProgress(),y.getProgress());save(v);
                 prefs.edit().putInt("style4_"+p.id+"_rgb",Color.rgb(red.getProgress(),green.getProgress(),blue.getProgress()))
-                    .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress()).apply();applyStyle(v);
+                    .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress())
+                    .putInt(styleKey(v)+"roundness",rounding.getProgress()).putBoolean(styleKey(v)+"outline",border.isChecked())
+                    .putInt(styleKey(v)+"outlineRgb",Color.rgb(or.getProgress(),og.getProgress(),ob.getProgress()))
+                    .putBoolean(styleKey(v)+"outlineOverride",borderOverride.isChecked()).putInt(styleKey(v)+"outlineA",oa.getProgress())
+                    .putInt(styleKey(v)+"outlineWidth",Math.max(1,ow.getProgress())).apply();applyStyle(v);
                 if(model!=null){saveShortcuts();loadShortcuts();}dialog.dismiss();
             }));dialog.show();
     }
@@ -382,7 +433,9 @@ final class RemoteInputOverlay {
         keyboardOpen=!keyboardOpen;keyboard.setVisibility(keyboardOpen?View.VISIBLE:View.GONE);
         if(keyboardOpen){keyboard.restore();keyboard.bringToFront();eye.bringToFront();keyboardButton.bringToFront();}
     }
+    private static final String[] XBOX_KEYS={"Xbox A","Xbox B","Xbox X","Xbox Y","Xbox LB","Xbox RB","Xbox Up","Xbox Left","Xbox Down","Xbox Right","Xbox Start","Xbox Back","Xbox L3","Xbox R3","Xbox Guide","Xbox LT","Xbox RT"};
     private static int key(String s) {
+        for(int i=0;i<XBOX_KEYS.length;i++)if(XBOX_KEYS[i].equalsIgnoreCase(s))return -101-i;
         switch(s.toUpperCase(java.util.Locale.ROOT)) {
             case "MOUSELEFT":case "LMB":case "MOUSE1":return -11;
             case "MOUSEMIDDLE":case "MMB":case "MOUSE3":return -12;
@@ -539,7 +592,7 @@ final class RemoteInputOverlay {
         }
         void refresh(){current.setText(parts.isEmpty()?"No function selected":android.text.TextUtils.join(" + ",parts));}
         void chooseCategory(){
-            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Punctuation","App actions"};
+            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Punctuation","App actions","Xbox buttons"};
             new AlertDialog.Builder(game).setTitle("Add key").setItems(groups,(d,i)->{
                 String[] keys;
                 switch(i){
@@ -548,7 +601,8 @@ final class RemoteInputOverlay {
                     case 2:keys=new String[]{"F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"};break;
                     case 3:keys=new String[]{"LMB","RMB","MMB","Mouse4","Mouse5"};break;
                     case 4:keys=new String[]{"-","=","[","]","\\",";","'",",",".","/","\u0060"};break;
-                    default:keys=new String[]{"Keyboard"};break;
+                    case 5:keys=new String[]{"Keyboard"};break;
+                    default:keys=XBOX_KEYS;break;
                 }
                 new AlertDialog.Builder(game).setTitle(groups[i]).setItems(keys,(a,b)->{
                     String k=keys[b];
@@ -579,17 +633,17 @@ final class RemoteInputOverlay {
     private void menu() {
         release.run();
         String[] options={"Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            "Add button", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity","Add joystick","Add joystick zone"};
+            "Add button", "Global opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity","Add joystick","Add joystick zone"};
         new AlertDialog.Builder(game).setTitle("Remote input").setItems(options,(d,i)->{
             if(i==0)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
             else if(i==1){
                 addShortcut();
             }else if(i==2){
                 LinearLayout body=column();
-                SeekBar size=slider(body,"Size (dp)",150,prefs.getInt("shortcutSize",52));
                 SeekBar alpha=slider(body,"Global A",255,globalAlpha());
+                SeekBar outlineAlpha=slider(body,"Outline A",255,globalOutlineAlpha());
                 new AlertDialog.Builder(game).setTitle("Global controls").setView(body).setPositiveButton("Save",(a,b)->{
-                    prefs.edit().putInt("shortcutSize",Math.max(30,size.getProgress())).putFloat("shortcutAlpha",alpha.getProgress()/255f).apply();
+                    prefs.edit().putFloat("shortcutAlpha",alpha.getProgress()/255f).putInt("globalOutlineAlpha9",outlineAlpha.getProgress()).apply();
                     loadShortcuts();applyAllStyles();
                 }).setNegativeButton("Cancel",null).show();
             }else if(i==3){
@@ -647,7 +701,7 @@ final class RemoteInputOverlay {
             }).setNegativeButton("Done",null).show();
         }
         void pick(){
-            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Mouse movement","Mouse wheel"};
+            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Mouse movement","Mouse wheel","Xbox buttons"};
             new AlertDialog.Builder(game).setTitle(title+" — add").setItems(groups,(d,i)->{
                 String[] choices;
                 switch(i){
@@ -656,7 +710,8 @@ final class RemoteInputOverlay {
                     case 2:choices=new String[]{"F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"};break;
                     case 3:choices=new String[]{"LMB","RMB","MMB","Mouse4","Mouse5"};break;
                     case 4:choices=new String[]{"Mouse up","Mouse left","Mouse down","Mouse right"};break;
-                    default:choices=new String[]{"Wheel up","Wheel left","Wheel down","Wheel right"};break;
+                    case 5:choices=new String[]{"Wheel up","Wheel left","Wheel down","Wheel right"};break;
+                    default:choices=XBOX_KEYS;break;
                 }
                 new AlertDialog.Builder(game).setTitle(groups[i]).setItems(choices,(a,b)->{if(!actions.contains(choices[b]))actions.add(choices[b]);refresh();}).setNegativeButton("Cancel",null).show();
             }).setNegativeButton("Cancel",null).show();
@@ -761,7 +816,7 @@ final class RemoteInputOverlay {
             if(indicator==null)return;
             int size=dp(model.zoneStickSize);
             indicator.setX(getX()+originX-size/2f);indicator.setY(getY()+originY-size/2f);
-            indicator.setAlpha(getAlpha());indicator.setVisibility(View.VISIBLE);indicator.bringToFront();indicator.invalidate();
+            indicator.setAlpha(1f);indicator.setVisibility(View.VISIBLE);indicator.bringToFront();indicator.invalidate();
         }
         private void applyVector(float[] v,int k,float amount){
             switch(k){
@@ -837,19 +892,20 @@ final class RemoteInputOverlay {
                     paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(dp(14),Math.min(w,h)*.2f));
                     c.drawText(model.caption(),w/2,h/2-(paint.ascent()+paint.descent())/2,paint);
                 }
+                if(outlineEnabled(this))drawRectStyle(c,this,getWidth(),getHeight(),false,true);
                 return;
             }
             drawStick(c,getWidth(),getHeight());
         }
         void drawStick(Canvas c,float w,float h){
             float cx=w/2,cy=h/2;
-            int color=buttonRgb(this);paint.setStyle(Paint.Style.FILL);paint.setColor(color);
+            int alpha=buttonAlpha(this),color=withAlpha(buttonRgb(this),alpha);paint.setStyle(Paint.Style.FILL);paint.setColor(color);
             boolean round=model.type.equals("round");
             if(round){
                 c.drawOval(1,1,w-1,h-1,paint);
-                paint.setColor(0xffb0b9c6);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));
+                paint.setColor(withAlpha(0xffb0b9c6,alpha));paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));
                 c.drawOval(w*.12f,h*.12f,w*.88f,h*.88f,paint);paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0xff79899d);
+                paint.setColor(withAlpha(0xff79899d,alpha));
                 float tx=cx+nx*w*.28f,ty=cy+ny*h*.28f;
                 c.drawOval(tx-w*.19f,ty-h*.19f,tx+w*.19f,ty+h*.19f,paint);
             }else{
@@ -857,14 +913,27 @@ final class RemoteInputOverlay {
                 c.drawRoundRect(left,0,right,h,dp(5),dp(5),paint);
                 c.drawRoundRect(0,top,w,bottom,dp(5),dp(5),paint);
                 float[][] rects={{left,0,right,top},{0,top,left,bottom},{left,bottom,right,h},{right,top,w,bottom}};
-                for(int i=0;i<4;i++){float[] r=rects[i];paint.setColor(strength[i]>0?0xff7898bb:color);
+                for(int i=0;i<4;i++){float[] r=rects[i];paint.setColor(strength[i]>0?withAlpha(0xff7898bb,alpha):color);
                     c.drawRoundRect(r[0]+1,r[1]+1,r[2]-1,r[3]-1,dp(3),dp(3),paint);}
-                paint.setColor(0xff9ca9b7);paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(w,h)*.19f);
+                paint.setColor(withAlpha(0xff9ca9b7,alpha));paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(w,h)*.19f);
                 String[] arrows={"↑","←","↓","→"};
                 for(int i=0;i<4;i++){float[] r=rects[i];c.drawText(arrows[i],(r[0]+r[2])/2,(r[1]+r[3])/2-(paint.ascent()+paint.descent())/2,paint);}
             }
-            if(model.centerEnabled){paint.setColor(0xffd7e0e8);c.drawCircle(cx,cy,Math.min(w,h)*.035f,paint);}
-            if(!model.label.isEmpty()){paint.setColor(Color.WHITE);paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(dp(14),Math.min(w,h)*.13f));c.drawText(model.label,cx,cy-(paint.ascent()+paint.descent())/2,paint);}
+            if(outlineEnabled(this)){
+                float st=Math.min(outlineWidth(this),Math.min(w,h)/4),in=st/2;
+                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(st);paint.setStrokeJoin(Paint.Join.ROUND);paint.setColor(outlineColor(this));
+                if(round)c.drawOval(in,in,w-in,h-in,paint);
+                else{
+                    float l=w/3,r=2*w/3,t=h/3,b=2*h/3;
+                    Path cross=new Path();cross.moveTo(l,in);cross.lineTo(r,in);cross.lineTo(r,t);cross.lineTo(w-in,t);
+                    cross.lineTo(w-in,b);cross.lineTo(r,b);cross.lineTo(r,h-in);cross.lineTo(l,h-in);
+                    cross.lineTo(l,b);cross.lineTo(in,b);cross.lineTo(in,t);cross.lineTo(l,t);cross.close();
+                    c.drawPath(cross,paint);
+                }
+                paint.setStyle(Paint.Style.FILL);
+            }
+            if(model.centerEnabled){paint.setColor(withAlpha(0xffd7e0e8,alpha));c.drawCircle(cx,cy,Math.min(w,h)*.035f,paint);}
+            if(!model.label.isEmpty()){paint.setColor(withAlpha(Color.WHITE,alpha));paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(dp(14),Math.min(w,h)*.13f));c.drawText(model.label,cx,cy-(paint.ascent()+paint.descent())/2,paint);}
         }
     }
     private void keyboardOpacityDialog(){
