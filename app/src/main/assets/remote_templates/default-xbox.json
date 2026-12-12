@@ -346,6 +346,9 @@
     "style4_shortcut_65d1fc52-5abe-4372-a2eb-d8d46b662c67_a": 255,
     "style4_shortcut_65d1fc52-5abe-4372-a2eb-d8d46b662c67_outlineOverride": false,
     "style4_shortcut_65d1fc52-5abe-4372-a2eb-d8d46b662c67_outlineA": 255,
-    "style4_shortcut_65d1fc52-5abe-4372-a2eb-d8d46b662c67_outlineWidth": 2
+    "style4_shortcut_65d1fc52-5abe-4372-a2eb-d8d46b662c67_outlineWidth": 2,
+    "kb13_drag_wasd": false,
+    "kb13_drag_arrows": false,
+    "kb13_toggle_auto_release": true
   }
 }
