@@ -367,6 +367,7 @@ final class RemoteInputOverlay {
     }
     private void setEditing(boolean value) {
         release.run();editing=value;editButton.setText(editing?"✓":"✥");
+        for(View v:shortcuts)if(v instanceof Joystick)v.invalidate();
         if(editing)Toast.makeText(game,"Drag to move; pinch or drag lower-right to resize; tap to edit. Hold ✓ to edit it.",Toast.LENGTH_SHORT).show();
     }
     private void toggleHidden() {
@@ -426,12 +427,13 @@ final class RemoteInputOverlay {
         String function, label;
         String type="button";
         String[] directions={"W","A","S","D"}; // up, left, down, right
-        boolean centerEnabled;
+        boolean centerEnabled, zone;
+        int zoneStickSize=120;
         String center="LMB";
         int speed=600, wheelSpeed=600, deadzone=10;
         boolean isJoystick(){return !type.equals("button");}
         Shortcut(String id,String function,String label){this.id=id;this.function=function;this.label=label;}
-        String caption(){return label.isEmpty()?(isJoystick()?(type.equals("round")?"Round joystick":"D-pad"):function):label;}
+        String caption(){return label.isEmpty()?(isJoystick()?(zone?"Joystick zone":type.equals("round")?"Round joystick":"D-pad"):function):label;}
     }
     private Shortcut findShortcut(String id){
         for(Shortcut m:shortcutModels)if(m.id.equals(id))return m;return null;
@@ -450,6 +452,7 @@ final class RemoteInputOverlay {
                         JSONArray dirs=row.optJSONArray("directions");
                         if(dirs!=null)for(int j=0;j<4;j++)m.directions[j]=dirs.optString(j,m.directions[j]);
                         m.centerEnabled=row.optBoolean("centerEnabled",false);m.center=row.optString("center","LMB");
+                        m.zone=row.optBoolean("zone",false);m.zoneStickSize=Math.max(30,Math.min(400,row.optInt("zoneStickSize",120)));
                         m.speed=Math.max(1,Math.min(3000,row.optInt("speed",600)));
                         m.wheelSpeed=Math.max(1,Math.min(2400,row.optInt("wheelSpeed",600)));
                         m.deadzone=Math.max(0,Math.min(90,row.optInt("deadzone",10)));
@@ -474,6 +477,7 @@ final class RemoteInputOverlay {
                 if(m.isJoystick()){
                     JSONArray dirs=new JSONArray();for(String dir:m.directions)dirs.put(dir);
                     row.put("directions",dirs);row.put("centerEnabled",m.centerEnabled);row.put("center",m.center);
+                    row.put("zone",m.zone);row.put("zoneStickSize",m.zoneStickSize);
                     row.put("speed",m.speed);row.put("wheelSpeed",m.wheelSpeed);row.put("deadzone",m.deadzone);
                 }
                 rows.put(row);}
@@ -482,13 +486,14 @@ final class RemoteInputOverlay {
         prefs.edit().putString("shortcutModels5",rows.toString()).apply();
     }
     private void loadShortcuts() {
-        for(View v:shortcuts){if(v instanceof Joystick)((Joystick)v).stop();layer.removeView(v);controls.remove(v);}shortcuts.clear();
+        for(View v:shortcuts){if(v instanceof Joystick)((Joystick)v).dispose();layer.removeView(v);controls.remove(v);}shortcuts.clear();
         int i=0;
         for(Shortcut model:shortcutModels){
             if(model.isJoystick()){
                 Joystick v=new Joystick(model);
-                addControl(v,model.id,120,120,model.type.equals("round")?.12f:.75f,.75f,null,null,true);
+                addControl(v,model.id,model.zone?220:120,model.zone?180:120,model.type.equals("round")?.12f:.75f,.75f,null,null,true);
                 v.setOnTouchListener(null);
+                v.attachIndicator();
                 if(hidden)v.setVisibility(View.GONE);
                 shortcuts.add(v);i++;continue;
             }
@@ -501,6 +506,9 @@ final class RemoteInputOverlay {
             if(hidden)v.setVisibility(View.GONE);
             shortcuts.add(v);i++;
         }
+        // Zones receive background touches; other controls stay above them.
+        for(View v:controls)if(!(v instanceof Joystick)||!((Joystick)v).model.zone)v.bringToFront();
+        if(keyboardOpen)keyboard.bringToFront();
         eye.bringToFront();keyboardButton.bringToFront();
     }
     private void confirmDelete(Shortcut m){
@@ -571,7 +579,7 @@ final class RemoteInputOverlay {
     private void menu() {
         release.run();
         String[] options={"Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            "Add button", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity","Add joystick"};
+            "Add button", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity","Add joystick","Add joystick zone"};
         new AlertDialog.Builder(game).setTitle("Remote input").setItems(options,(d,i)->{
             if(i==0)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
             else if(i==1){
@@ -593,7 +601,7 @@ final class RemoteInputOverlay {
                 loadShortcuts();restoreAll();
             }else if(i==4)prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();
             else if(i==5)keyboardOpacityDialog();
-            else addJoystick();
+            else addJoystick(i==7);
         }).show();
     }
 
@@ -657,8 +665,8 @@ final class RemoteInputOverlay {
     private final class JoystickEditor {
         final DirectionEditor[] dirs=new DirectionEditor[4];
         final DirectionEditor center;
-        final CheckBox tap;
-        final SeekBar speed,wheelSpeed,deadzone;
+        final CheckBox tap,zone;
+        final SeekBar speed,wheelSpeed,deadzone,zoneSize;
         final android.widget.RadioGroup type;
         final EditText label;
         JoystickEditor(LinearLayout body,Shortcut model){
@@ -668,6 +676,9 @@ final class RemoteInputOverlay {
             round.setId(View.generateViewId());round.setText("Round");cross.setId(View.generateViewId());cross.setText("D-pad");
             type.addView(round);type.addView(cross);type.check(model.type.equals("round")?round.getId():cross.getId());body.addView(type);
             type.setTag(round.getId());
+            zone=new CheckBox(game);zone.setText("Floating joystick zone");zone.setChecked(model.zone);body.addView(zone);
+            zoneSize=slider(body,"Stick size (dp)",400,model.zoneStickSize);zoneSize.setEnabled(zone.isChecked());
+            zone.setOnCheckedChangeListener((b,c)->zoneSize.setEnabled(c));
             label=new EditText(game);label.setSingleLine(true);label.setHint("Label (optional)");label.setText(model.label);body.addView(label);
             heading(body,"Direction mappings");
             LinearLayout presets=new LinearLayout(game);String[] names={"WASD","Arrows","Mouse","Wheel"};
@@ -693,16 +704,17 @@ final class RemoteInputOverlay {
         boolean commit(Shortcut m){
             m.type=type.getCheckedRadioButtonId()==(Integer)type.getTag()?"round":"cross";
             m.label=label.getText().toString().trim();
+            m.zone=zone.isChecked();m.zoneStickSize=Math.max(30,zoneSize.getProgress());
             for(int i=0;i<4;i++)m.directions[i]=dirs[i].value();
             m.centerEnabled=tap.isChecked();m.center=center.value();
             m.speed=Math.max(1,speed.getProgress());m.wheelSpeed=Math.max(1,wheelSpeed.getProgress());m.deadzone=deadzone.getProgress();
             return true;
         }
     }
-    private void addJoystick(){
-        Shortcut model=new Shortcut("joystick_"+UUID.randomUUID(),"","");model.type="round";
+    private void addJoystick(boolean zone){
+        Shortcut model=new Shortcut("joystick_"+UUID.randomUUID(),"","");model.type="round";model.zone=zone;
         LinearLayout body=column();JoystickEditor editor=new JoystickEditor(body,model);
-        new AlertDialog.Builder(game).setTitle("Add joystick").setView(scroll(body))
+        new AlertDialog.Builder(game).setTitle(zone?"Add joystick zone":"Add joystick").setView(scroll(body))
             .setPositiveButton("Add",(d,i)->{editor.commit(model);shortcutModels.add(model);saveShortcuts();loadShortcuts();})
             .setNegativeButton("Cancel",null).show();
     }
@@ -714,6 +726,8 @@ final class RemoteInputOverlay {
         final float[] strength=new float[4];
         int pointer=-1;
         float nx,ny,rx,ry,rw,rhw;
+        float originX,originY;
+        View indicator;
         long began,lastTick;
         boolean tapCandidate;
         final Runnable ticker=new Runnable(){public void run(){
@@ -732,6 +746,23 @@ final class RemoteInputOverlay {
             super(game);this.model=model;setClickable(true);setFocusable(false);setContentDescription(model.caption());
             for(int i=0;i<4;i++)codes[i]=joyParse(model.directions[i]);
         }
+        void attachIndicator(){
+            if(!model.zone)return;
+            indicator=new View(game){
+                @Override protected void onDraw(Canvas c){drawStick(c,getWidth(),getHeight());}
+            };
+            indicator.setClickable(false);indicator.setFocusable(false);indicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            indicator.setVisibility(View.GONE);
+            int size=dp(model.zoneStickSize);
+            layer.addView(indicator,new FrameLayout.LayoutParams(size,size,Gravity.TOP|Gravity.LEFT));
+        }
+        void dispose(){stop();if(indicator!=null){layer.removeView(indicator);indicator=null;}}
+        void showIndicator(){
+            if(indicator==null)return;
+            int size=dp(model.zoneStickSize);
+            indicator.setX(getX()+originX-size/2f);indicator.setY(getY()+originY-size/2f);
+            indicator.setAlpha(getAlpha());indicator.setVisibility(View.VISIBLE);indicator.bringToFront();indicator.invalidate();
+        }
         private void applyVector(float[] v,int k,float amount){
             switch(k){
                 case MOVE_UP:v[1]-=amount;break;case MOVE_DOWN:v[1]+=amount;break;
@@ -747,8 +778,8 @@ final class RemoteInputOverlay {
             v[2]=clamp(v[2],-1,1);v[3]=clamp(v[3],-1,1);return v;
         }
         void update(float x,float y){
-            float hw=Math.max(1,getWidth()/2f),hh=Math.max(1,getHeight()/2f);
-            nx=clamp((x-hw)/hw,-1,1);ny=clamp((y-hh)/hh,-1,1);
+            float hw=Math.max(1,model.zone?dp(model.zoneStickSize)/2f:getWidth()/2f),hh=Math.max(1,model.zone?dp(model.zoneStickSize)/2f:getHeight()/2f);
+            nx=clamp((x-(model.zone?originX:hw))/hw,-1,1);ny=clamp((y-(model.zone?originY:hh))/hh,-1,1);
             float len=(float)Math.hypot(nx,ny);
             if(len>1){nx/=len;ny/=len;len=1;}
             java.util.Arrays.fill(strength,0);
@@ -765,14 +796,14 @@ final class RemoteInputOverlay {
             ArrayList<Integer> old=new ArrayList<>(active);
             for(int i=old.size()-1;i>=0;i--){int k=old.get(i);if(!next.contains(k)){up(k);active.remove(k);}}
             for(int k:next)if(active.add(k))down(k);
-            invalidate();
+            invalidate();if(indicator!=null)indicator.invalidate();
         }
         void stop(){
             removeCallbacks(ticker);pointer=-1;nx=ny=rx=ry=rw=rhw=0;tapCandidate=false;
             java.util.Arrays.fill(strength,0);
             ArrayList<Integer> old=new ArrayList<>(active);
             for(int i=old.size()-1;i>=0;i--)up(old.get(i));
-            active.clear();invalidate();
+            active.clear();if(indicator!=null)indicator.setVisibility(View.GONE);invalidate();
         }
         void centerTap(){
             int[] actions=joyParse(model.center);
@@ -785,6 +816,7 @@ final class RemoteInputOverlay {
             int a=e.getActionMasked(),i=e.getActionIndex();
             if(a==MotionEvent.ACTION_DOWN){
                 pointer=e.getPointerId(0);began=lastTick=android.os.SystemClock.uptimeMillis();tapCandidate=true;
+                if(model.zone){originX=e.getX();originY=e.getY();showIndicator();}
                 update(e.getX(),e.getY());post(ticker);return true;
             }
             if(a==MotionEvent.ACTION_MOVE){int n=e.findPointerIndex(pointer);if(n>=0)update(e.getX(n),e.getY(n));}
@@ -796,7 +828,21 @@ final class RemoteInputOverlay {
         }
         @Override protected void onDetachedFromWindow(){stop();super.onDetachedFromWindow();}
         @Override protected void onDraw(Canvas c){
-            super.onDraw(c);float w=getWidth(),h=getHeight(),cx=w/2,cy=h/2;
+            super.onDraw(c);
+            if(model.zone){
+                if(editing){
+                    float w=getWidth(),h=getHeight();paint.setStyle(Paint.Style.FILL);paint.setColor(buttonRgb(this));paint.setAlpha(75);
+                    c.drawRect(0,0,w,h,paint);paint.setColor(0xffb0c5dc);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(2));
+                    c.drawRect(dp(1),dp(1),w-dp(1),h-dp(1),paint);paint.setStyle(Paint.Style.FILL);
+                    paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(dp(14),Math.min(w,h)*.2f));
+                    c.drawText(model.caption(),w/2,h/2-(paint.ascent()+paint.descent())/2,paint);
+                }
+                return;
+            }
+            drawStick(c,getWidth(),getHeight());
+        }
+        void drawStick(Canvas c,float w,float h){
+            float cx=w/2,cy=h/2;
             int color=buttonRgb(this);paint.setStyle(Paint.Style.FILL);paint.setColor(color);
             boolean round=model.type.equals("round");
             if(round){
