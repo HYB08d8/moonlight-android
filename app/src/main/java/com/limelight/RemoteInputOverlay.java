@@ -101,11 +101,11 @@ final class RemoteInputOverlay {
         held.clear();locked.clear();keyboard.cancelPointers();keyboard.invalidate();
     }
     private static class Position {
-        final String id;final float x,y;
-        Position(String id,float x,float y){this.id=id;this.x=x;this.y=y;}
+        final String id;final float x,y;final int width,height;
+        Position(String id,float x,float y,int width,int height){this.id=id;this.x=x;this.y=y;this.width=width;this.height=height;}
     }
     private void addControl(View v,String id,int width,int height,float x,float y,Runnable action,int[] keys,boolean hideable) {
-        v.setTag(new Position(id,x,y));
+        v.setTag(new Position(id,x,y,dp(width),dp(height)));
         layer.addView(v,new FrameLayout.LayoutParams(prefs.getInt("size3_"+id+"w",dp(width)),prefs.getInt("size3_"+id+"h",dp(height)),Gravity.TOP|Gravity.LEFT));
         if(hideable)controls.add(v);
         bindControl(v,action,keys);v.post(()->restore(v));
@@ -275,7 +275,10 @@ final class RemoteInputOverlay {
             }else if(i==3){
                 SharedPreferences.Editor ed=prefs.edit();
                 for(String k:prefs.getAll().keySet())if(k.startsWith("pos2_")||k.startsWith("kb2_")||k.startsWith("size3_"))ed.remove(k);
-                ed.apply();loadShortcuts();restoreAll();
+                ed.apply();
+                ArrayList<View> all=new ArrayList<>(controls);all.add(eye);
+                for(View v:all){Position p=(Position)v.getTag();v.getLayoutParams().width=p.width;v.getLayoutParams().height=p.height;v.requestLayout();}
+                loadShortcuts();restoreAll();
             }else prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();
         }).show();
     }
