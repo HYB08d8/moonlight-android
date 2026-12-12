@@ -1377,10 +1377,10 @@ final class RemoteInputOverlay {
             cells.clear();float h=getHeight()/5f;
             if(h<=0||getWidth()<=0)return;
             // 16 units across, staggered QWERTY rows. Keep the existing grave key
-            // by sharing 1.5 units between Esc and grave; the right column is 1 unit.
+            // by sharing 1.25 units between Esc and grave; the right column is 1 unit.
             row(0,h,new String[]{"Esc","\u0060","1","2","3","4","5","6","7","8","9","0","-","=","<-","Delete"},
                 new String[]{"Esc","~","!","@","#","$","%","^","&","*","(",")","_","+","<-","Delete"},
-                new float[]{.75f,.75f,1,1,1,1,1,1,1,1,1,1,1,1,1.5f,1});
+                new float[]{.75f,.5f,1,1,1,1,1,1,1,1,1,1,1,1,1.75f,1});
             row(h,h,new String[]{"Tab","q","w","e","r","t","y","u","i","o","p","[","]","\\","Insert"},
                 new String[]{"Tab","Q","W","E","R","T","Y","U","I","O","P","{","}","|","Insert"},
                 new float[]{1.5f,1,1,1,1,1,1,1,1,1,1,1,1,1.5f,1});
