@@ -1255,8 +1255,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
         if (defaultContext.controllerNumber == controllerNumber) {
             inputMap |= defaultContext.inputMap | customPadButtons;
-            leftTrigger=maxByMagnitude(leftTrigger,customPadLT);
-            rightTrigger=maxByMagnitude(rightTrigger,customPadRT);
+            if(customPadLT!=0)leftTrigger=customPadLT;
+            if(customPadRT!=0)rightTrigger=customPadRT;
             leftTrigger |= maxByMagnitude(leftTrigger, defaultContext.leftTrigger);
             rightTrigger |= maxByMagnitude(rightTrigger, defaultContext.rightTrigger);
             leftStickX |= maxByMagnitude(leftStickX, defaultContext.leftStickX);
