@@ -132,6 +132,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private boolean customPadActive;
     private int customPadButtons;
     private byte customPadLT,customPadRT;
+    private short customPadLX,customPadLY,customPadRX,customPadRY;
 
     public ControllerHandler(Activity activityContext, NvConnection conn, GameGestures gestures, PreferenceConfiguration prefConfig) {
         this.activityContext = activityContext;
@@ -1257,6 +1258,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             inputMap |= defaultContext.inputMap | customPadButtons;
             if(customPadLT!=0)leftTrigger=customPadLT;
             if(customPadRT!=0)rightTrigger=customPadRT;
+            leftStickX=maxByMagnitude(leftStickX,customPadLX);
+            leftStickY=maxByMagnitude(leftStickY,customPadLY);
+            rightStickX=maxByMagnitude(rightStickX,customPadRX);
+            rightStickY=maxByMagnitude(rightStickY,customPadRY);
             leftTrigger |= maxByMagnitude(leftTrigger, defaultContext.leftTrigger);
             rightTrigger |= maxByMagnitude(rightTrigger, defaultContext.rightTrigger);
             leftStickX |= maxByMagnitude(leftStickX, defaultContext.leftStickX);
@@ -2790,9 +2795,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return true;
     }
 
-    public void reportCustomPadState(int buttons,byte lt,byte rt) {
+    public void reportCustomPadState(int buttons,byte lt,byte rt,short lx,short ly,short rx,short ry) {
         boolean announce=!customPadActive;
         customPadActive=true;customPadButtons=buttons;customPadLT=lt;customPadRT=rt;
+        customPadLX=lx;customPadLY=ly;customPadRX=rx;customPadRY=ry;
         if(announce)conn.sendControllerArrivalEvent((byte)0,getActiveControllerMask(),MoonBridge.LI_CTYPE_XBOX,
                 ControllerPacket.A_FLAG|ControllerPacket.B_FLAG|ControllerPacket.X_FLAG|ControllerPacket.Y_FLAG|
                 ControllerPacket.UP_FLAG|ControllerPacket.DOWN_FLAG|ControllerPacket.LEFT_FLAG|ControllerPacket.RIGHT_FLAG|
