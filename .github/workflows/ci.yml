@@ -40,7 +40,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
 
       - name: Build and check
-        run: ./gradlew assembleNonRootDebug
+        run: ./gradlew assembleNonRootRelease
 
       - name: Sign and verify APK with permanent key
         env:
@@ -63,24 +63,36 @@ jobs:
           test -x "$signer"
           mkdir -p signed-apk
           shopt -s nullglob
-          apks=(app/build/outputs/apk/nonRoot/debug/*.apk)
+          apks=(app/build/outputs/apk/nonRoot/release/*.apk)
           if (( ${#apks[@]} == 0 )); then
             echo "::error::No APK generated"
             exit 1
           fi
+          if (( ${#apks[@]} != 1 )); then
+            echo "::error::Expected one universal release APK"
+            exit 1
+          fi
           for apk in "${apks[@]}"; do
-            output="signed-apk/$(basename "$apk")"
+            output="signed-apk/MoonMap-release.apk"
             "$signer" sign --ks "$keydir/remote.p12" --ks-type PKCS12 --ks-key-alias remote \
               --ks-pass env:REMOTE_KEY_PASSWORD --key-pass env:REMOTE_KEY_PASSWORD \
               --out "$output" "$apk"
             cert="$("$signer" verify --print-certs "$output")"
             printf '%s\n' "$cert"
             grep -Fq 'certificate SHA-256 digest: dc2286820c69f4cb6d19fe52b2a6f93ee888d12f50c4d7ce7de8716b8aae5627' <<< "$cert"
+            aapt="$(dirname "$signer")/aapt"
+            badging="$("$aapt" dump badging "$output")"
+            grep -Fq "package: name='com.limelight.remoteinput'" <<< "$badging"
+            grep -Fq "application-label:'MoonMap'" <<< "$badging"
+            if grep -q "^application-debuggable" <<< "$badging"; then
+              echo "::error::Release APK is debuggable"
+              exit 1
+            fi
           done
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v7
         with:
-          name: Moonlight-Custom-APK
+          name: MoonMap-Release-APK
           path: signed-apk/*.apk
           if-no-files-found: error

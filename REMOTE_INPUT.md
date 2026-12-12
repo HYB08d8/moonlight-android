@@ -1,4 +1,4 @@
-# Moonlight Remote — maintenance notes
+# MoonMap — maintenance notes
 
 This fork adds an Android-side remote-input overlay to Moonlight. Keep the upstream branch unchanged; custom changes are on `custom-input`. The host does not need a custom Sunshine build for these inputs.
 
@@ -22,7 +22,7 @@ Templates use JSON format `MoonlightRemoteTemplate`, version 1, and an ID distin
 
 1. Compare upstream changes to Game, ControllerHandler, Gradle and the CI configuration before merging. Keep the custom overlay and bundled assets intact.
 2. Recheck the connection API, controller flags/masks, touch dispatch and lifecycle release hooks. Avoid broad upstream refactors until these integration points are verified.
-3. Build `./gradlew assembleNonRootDebug` using the SDK/JDK/NDK versions required by the project. CI signs with the configured permanent key and verifies the certificate; never commit signing credentials.
+3. Build `./gradlew assembleNonRootRelease` using the SDK/JDK/NDK versions required by the project. CI signs with the configured permanent key and verifies the certificate, application ID, label and non-debuggable status; never commit signing credentials.
 4. Verify both clean install and in-place update, and export templates before testing migrations.
 
 ## Manual release checklist
