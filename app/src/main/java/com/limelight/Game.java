@@ -182,6 +182,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (remoteInputOverlay != null && remoteInputOverlay.handleEditTouch(event)) return true;
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
         boolean left = code == KeyEvent.KEYCODE_VOLUME_UP;
