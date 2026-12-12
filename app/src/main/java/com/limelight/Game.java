@@ -160,8 +160,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (hWheel != 0) conn.sendMouseHighResHScroll((short)hWheel);
     }
 
+    private int overlayPadButtons;
+    private byte overlayPadLT,overlayPadRT;
     private void sendOverlayInput(int key, boolean down) {
         if (!connected || conn == null) return;
+        if(key<=-101&&key>=-116){
+            int[] flags={ControllerPacket.A_FLAG,ControllerPacket.B_FLAG,ControllerPacket.X_FLAG,ControllerPacket.Y_FLAG,
+                ControllerPacket.LB_FLAG,ControllerPacket.RB_FLAG,ControllerPacket.UP_FLAG,ControllerPacket.LEFT_FLAG,
+                ControllerPacket.DOWN_FLAG,ControllerPacket.RIGHT_FLAG,ControllerPacket.PLAY_FLAG,ControllerPacket.BACK_FLAG,
+                ControllerPacket.LS_CLK_FLAG,ControllerPacket.RS_CLK_FLAG,ControllerPacket.SPECIAL_BUTTON_FLAG};
+            int index=-key-101;
+            if(index==15)overlayPadLT=(byte)(down?255:0);
+            else if(down)overlayPadButtons|=flags[index];else overlayPadButtons&=~flags[index];
+            controllerHandler.reportCustomPadState(overlayPadButtons,overlayPadLT,overlayPadRT);return;
+        }
+        if(key==-117){overlayPadRT=(byte)(down?255:0);controllerHandler.reportCustomPadState(overlayPadButtons,overlayPadLT,overlayPadRT);return;}
         if (key >= 0) {
             keyboardEvent(down, (short) key);
             return;
@@ -556,8 +569,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // of gamepads removed and replugged at runtime.
             gamepadMask = 1;
         }
-        if (prefConfig.onscreenController) {
-            // If we're using OSC, always set at least gamepad 1.
+        if (prefConfig.onscreenController || getSharedPreferences("RemoteInput",MODE_PRIVATE).getString("shortcutModels5","").contains("Xbox ")) {
+            // If we're using OSC or custom Xbox bindings, always set at least gamepad 1.
             gamepadMask |= 1;
         }
 
