@@ -14,6 +14,10 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -41,9 +45,10 @@ final class RemoteInputOverlay {
     RemoteInputOverlay(Game game, FrameLayout root, Sender sender, Runnable release) {
         this.game=game; this.sender=sender; this.release=release;
         prefs=game.getSharedPreferences("RemoteInput", Context.MODE_PRIVATE);
-        layer=new FrameLayout(game);
-        layer.setClickable(false); layer.setFocusable(false); layer.setMotionEventSplittingEnabled(true);
-        root.addView(layer,new FrameLayout.LayoutParams(-1,-1));
+        // Controls must be siblings of StreamView, not inside a full-screen child.
+        // A full-screen child with an existing touch target can swallow subsequent fingers.
+        layer=root;
+        layer.setMotionEventSplittingEnabled(true);
         keyboard=new Keyboard();
         layer.addView(keyboard,new FrameLayout.LayoutParams(1,1,Gravity.TOP|Gravity.LEFT));
         keyboard.setVisibility(View.GONE);
@@ -51,7 +56,7 @@ final class RemoteInputOverlay {
             final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c) {
                 float w=getWidth(),h=getHeight(),cx=w/2,cy=h/2;
-                p.setColor(0xcc222c37);p.setStyle(Paint.Style.FILL);
+                p.setColor(buttonRgb(this));p.setStyle(Paint.Style.FILL);
                 c.drawRoundRect(0,0,w,h,dp(6),dp(6),p);
                 p.setColor(Color.WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1.8f));
                 Path path=new Path();path.moveTo(w*.18f,cy);path.quadTo(cx,h*.13f,w*.82f,cy);
@@ -108,7 +113,7 @@ final class RemoteInputOverlay {
         v.setTag(new Position(id,x,y,dp(width),dp(height)));
         layer.addView(v,new FrameLayout.LayoutParams(prefs.getInt("size3_"+id+"w",dp(width)),prefs.getInt("size3_"+id+"h",dp(height)),Gravity.TOP|Gravity.LEFT));
         if(hideable)controls.add(v);
-        bindControl(v,action,keys);v.post(()->restore(v));
+        bindControl(v,action,keys);applyStyle(v);v.post(()->restore(v));
     }
     private void restore(View v) {
         Position p=(Position)v.getTag();
@@ -142,15 +147,63 @@ final class RemoteInputOverlay {
         prefs.edit().putInt("size3_"+p.id+"w",iw).putInt("size3_"+p.id+"h",ih).apply();
         save(v);
     }
+    private int globalAlpha(){return Math.round(clamp(prefs.getFloat("shortcutAlpha",.85f),0,1)*255);}
+    private boolean defaultOverride(Position p){return p.id.equals("eye")||p.id.equals("settings");}
+    private boolean customAlpha(Position p){return prefs.getBoolean("style4_"+p.id+"_override",defaultOverride(p));}
+    private int buttonRgb(View v){
+        Position p=(Position)v.getTag();
+        if(p==null)return 0xff222c37;
+        return prefs.getInt("style4_"+p.id+"_rgb",p.id.equals("eye")?0xff222c37:0xff2c3440)|0xff000000;
+    }
+    private void applyStyle(View v){
+        Position p=(Position)v.getTag();
+        int a=customAlpha(p)?prefs.getInt("style4_"+p.id+"_a",255):globalAlpha();
+        v.setAlpha(clamp(a,0,255)/255f);
+        if(v instanceof TextView){
+            GradientDrawable bg=new GradientDrawable();bg.setColor(buttonRgb(v));bg.setCornerRadius(dp(5));v.setBackground(bg);
+        }
+        v.invalidate();
+    }
+    private void applyAllStyles(){applyStyle(eye);for(View v:controls)applyStyle(v);}
+    private LinearLayout column(){
+        LinearLayout v=new LinearLayout(game);v.setOrientation(LinearLayout.VERTICAL);v.setPadding(dp(12),dp(5),dp(12),dp(5));return v;
+    }
+    private void heading(LinearLayout parent,String label){
+        TextView t=new TextView(game);t.setText(label);t.setTextSize(15);t.setPadding(0,dp(8),0,dp(3));parent.addView(t);
+    }
+    private SeekBar slider(LinearLayout parent,String label,int max,int value){
+        LinearLayout row=new LinearLayout(game);row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name=new TextView(game);name.setText(label);name.setTextSize(13);row.addView(name,new LinearLayout.LayoutParams(dp(92),dp(32)));
+        SeekBar bar=new SeekBar(game);bar.setMax(Math.max(1,max));bar.setProgress(Math.max(0,Math.min(max,value)));row.addView(bar,new LinearLayout.LayoutParams(0,dp(32),1));
+        TextView num=new TextView(game);num.setText(String.valueOf(bar.getProgress()));num.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        row.addView(num,new LinearLayout.LayoutParams(dp(48),dp(32)));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int n,boolean user){num.setText(String.valueOf(n));}
+            public void onStartTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){}
+        });
+        parent.addView(row);return bar;
+    }
+    private ScrollView scroll(LinearLayout body){ScrollView s=new ScrollView(game);s.setFillViewport(false);s.addView(body);return s;}
     private void coordinateDialog(View v) {
-        EditText input=new EditText(game);input.setSingleLine(true);
-        input.setText(Math.round(v.getX())+","+Math.round(v.getY())+","+v.getLayoutParams().width+","+v.getLayoutParams().height);
-        new AlertDialog.Builder(game).setTitle("Button X, Y, width, height (px)").setMessage("Screen origin: top-left. Edit each button independently.")
-            .setView(input).setPositiveButton("Save",(d,i)->{
-                try{String[] a=input.getText().toString().split(",");float x=Float.parseFloat(a[0].trim()),y=Float.parseFloat(a[1].trim());
-                    float w=Float.parseFloat(a[2].trim()),h=Float.parseFloat(a[3].trim());
-                    if(!Float.isFinite(x)||!Float.isFinite(y)||!Float.isFinite(w)||!Float.isFinite(h)||w<=0||h<=0)throw new NumberFormatException();resizeControl(v,w,h);move(v,x,y);save(v);}
-                catch(RuntimeException e){Toast.makeText(game,"Enter X,Y,width,height",Toast.LENGTH_SHORT).show();}
+        Position p=(Position)v.getTag();
+        LinearLayout body=column();
+        heading(body,"Position / size (px)");
+        SeekBar x=slider(body,"X",layer.getWidth(),Math.round(v.getX()));
+        SeekBar y=slider(body,"Y",layer.getHeight(),Math.round(v.getY()));
+        SeekBar h=slider(body,"Height",layer.getHeight(),v.getLayoutParams().height);
+        SeekBar w=slider(body,"Width",layer.getWidth(),v.getLayoutParams().width);
+        heading(body,"Color / opacity (0–255)");
+        int rgb=buttonRgb(v);
+        SeekBar red=slider(body,"R",255,Color.red(rgb)),green=slider(body,"G",255,Color.green(rgb)),blue=slider(body,"B",255,Color.blue(rgb));
+        CheckBox override=new CheckBox(game);override.setText("Individual alpha (override global)");override.setChecked(customAlpha(p));body.addView(override);
+        SeekBar alpha=slider(body,"A",255,prefs.getInt("style4_"+p.id+"_a",255));
+        alpha.setEnabled(override.isChecked());override.setOnCheckedChangeListener((box,checked)->alpha.setEnabled(checked));
+        new AlertDialog.Builder(game).setTitle(v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
+            .setPositiveButton("Save",(d,i)->{
+                resizeControl(v,w.getProgress(),h.getProgress());move(v,x.getProgress(),y.getProgress());save(v);
+                prefs.edit().putInt("style4_"+p.id+"_rgb",Color.rgb(red.getProgress(),green.getProgress(),blue.getProgress()))
+                    .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress()).apply();applyStyle(v);
             }).setNegativeButton("Cancel",null).show();
     }
     private void bindControl(View v,Runnable action,int[] keys) {
@@ -189,7 +242,7 @@ final class RemoteInputOverlay {
     }
     private void setEditing(boolean value) {
         release.run();editing=value;editButton.setText(editing?"✓":"✥");
-        if(editing)Toast.makeText(game,"Drag to move; drag lower-right to resize; tap for X,Y,W,H. Hold ✓ to edit its size.",Toast.LENGTH_SHORT).show();
+        if(editing)Toast.makeText(game,"Drag to move; lower-right to resize; tap for geometry and color. Hold ✓ to edit it.",Toast.LENGTH_SHORT).show();
     }
     private void toggleHidden() {
         release.run();hidden=!hidden;
@@ -251,14 +304,14 @@ final class RemoteInputOverlay {
             int[] keys=isKeyboard?null:parse(label);if(!isKeyboard&&keys==null)continue;
             TextView v=button(label);int size=prefs.getInt("shortcutSize",52);
             addControl(v,"shortcut"+i,size,38,0,Math.min(.85f,.12f+i*.13f),isKeyboard?this::toggleKeyboard:null,keys,true);
-            v.setAlpha(prefs.getFloat("shortcutAlpha",.85f));shortcuts.add(v);i++;
+            shortcuts.add(v);i++;
         }
         eye.bringToFront();keyboardButton.bringToFront();
     }
     private void menu() {
         release.run();
         String[] options={"Volume mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            "Edit shortcut keys","Default button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt")};
+            "Edit shortcut keys", "Global button size / opacity","Reset positions / sizes","Korean switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard opacity"};
         new AlertDialog.Builder(game).setTitle("Remote input").setItems(options,(d,i)->{
             if(i==0)prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();
             else if(i==1){
@@ -266,11 +319,12 @@ final class RemoteInputOverlay {
                 new AlertDialog.Builder(game).setTitle("Keys separated by ;").setMessage("Example: Ctrl+S;LMB;RMB;MMB;Mouse4;Mouse5;Ctrl+LMB;Keyboard").setView(input)
                     .setPositiveButton("Save",(a,b)->{prefs.edit().putString("shortcuts",input.getText().toString()).apply();loadShortcuts();}).setNegativeButton("Cancel",null).show();
             }else if(i==2){
-                EditText input=new EditText(game);input.setText(prefs.getInt("shortcutSize",52)+","+Math.round(prefs.getFloat("shortcutAlpha",.85f)*100));
-                new AlertDialog.Builder(game).setTitle("Button dp, opacity %").setView(input).setPositiveButton("Save",(a,b)->{
-                    try{String[] vals=input.getText().toString().split(",");int size=Math.max(30,Math.min(150,Integer.parseInt(vals[0].trim())));float alpha=clamp(Integer.parseInt(vals[1].trim())/100f,.15f,1);
-                        prefs.edit().putInt("shortcutSize",size).putFloat("shortcutAlpha",alpha).apply();loadShortcuts();}
-                    catch(RuntimeException e){Toast.makeText(game,"Enter size,opacity",Toast.LENGTH_SHORT).show();}
+                LinearLayout body=column();
+                SeekBar size=slider(body,"Size (dp)",150,prefs.getInt("shortcutSize",52));
+                SeekBar alpha=slider(body,"Global A",255,globalAlpha());
+                new AlertDialog.Builder(game).setTitle("Global controls").setView(body).setPositiveButton("Save",(a,b)->{
+                    prefs.edit().putInt("shortcutSize",Math.max(30,size.getProgress())).putFloat("shortcutAlpha",alpha.getProgress()/255f).apply();
+                    loadShortcuts();applyAllStyles();
                 }).setNegativeButton("Cancel",null).show();
             }else if(i==3){
                 SharedPreferences.Editor ed=prefs.edit();
@@ -279,16 +333,25 @@ final class RemoteInputOverlay {
                 ArrayList<View> all=new ArrayList<>(controls);all.add(eye);
                 for(View v:all){Position p=(Position)v.getTag();v.getLayoutParams().width=p.width;v.getLayoutParams().height=p.height;v.requestLayout();}
                 loadShortcuts();restoreAll();
-            }else prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();
+            }else if(i==4)prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();
+            else keyboardOpacityDialog();
         }).show();
     }
 
+    private void keyboardOpacityDialog(){
+        LinearLayout body=column();
+        SeekBar bg=slider(body,"Background A",255,prefs.getInt("kb4_bg",217));
+        SeekBar keys=slider(body,"Keys A",255,prefs.getInt("kb4_keys",233));
+        new AlertDialog.Builder(game).setTitle("Keyboard opacity").setView(body).setPositiveButton("Save",(d,i)->{
+            prefs.edit().putInt("kb4_bg",bg.getProgress()).putInt("kb4_keys",keys.getProgress()).apply();keyboard.invalidate();
+        }).setNegativeButton("Cancel",null).show();
+    }
     private final class Keyboard extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final ArrayList<KeyCell> cells=new ArrayList<>();
         private final HashMap<Integer,Integer> fingers=new HashMap<>();
         private int tl=-1,br=-1,drag=-1;
-        private boolean resizing;
+        private boolean resizing, cornerMoved;
         private float ax,ay,bx,by,sx,sy,ex,ey,dx,dy,ox,oy;
         private final int SHIFT=KeyEvent.KEYCODE_SHIFT_LEFT;
         private final class KeyCell {
@@ -318,10 +381,10 @@ final class RemoteInputOverlay {
                 .putFloat("kb2_x",getX()/Math.max(1,layer.getWidth()-w))
                 .putFloat("kb2_y",getY()/Math.max(1,layer.getHeight()-h)).apply();
         }
-        void cancelPointers(){fingers.clear();tl=br=drag=-1;resizing=false;}
+        void cancelPointers(){fingers.clear();tl=br=drag=-1;resizing=false;cornerMoved=false;}
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);layoutKeys();}
         private void layoutKeys(){
-            cells.clear();float top=grip(),height=(getHeight()-2*top)/5f;
+            cells.clear();float top=0,height=getHeight()/5f;
             if(height<=0||getWidth()<=0)return;
             row(top,height,new String[]{"Esc","\u0060","1","2","3","4","5","6","7","8","9","0","-","=","<-"},
                 new String[]{"Esc","~","!","@","#","$","%","^","&","*","(",")","_","+","<-"},
@@ -351,11 +414,11 @@ final class RemoteInputOverlay {
                 x+=width;}
         }
         @Override protected void onDraw(Canvas c){
-            p.setStyle(Paint.Style.FILL);p.setColor(0xd91a222d);c.drawRoundRect(0,0,getWidth(),getHeight(),dp(6),dp(6),p);
+            p.setStyle(Paint.Style.FILL);p.setColor(0xff1a222d);p.setAlpha(prefs.getInt("kb4_bg",217));c.drawRoundRect(0,0,getWidth(),getHeight(),dp(6),dp(6),p);
             boolean shift=locked.contains(SHIFT);
             for(KeyCell cell:cells){
                 p.setColor(held.containsKey(cell.code)||(cell.code==KeyEvent.KEYCODE_CAPS_LOCK&&caps)?0xff527cab:0xe9414c5a);
-                c.drawRoundRect(cell.box,dp(3),dp(3),p);
+                p.setAlpha(prefs.getInt("kb4_keys",233));c.drawRoundRect(cell.box,dp(3),dp(3),p);
                 boolean letter=cell.normal.length()==1&&Character.isLetter(cell.normal.charAt(0));
                 String label=(letter?(shift^caps):shift)?cell.shifted:cell.normal;
                 if(korean&&letter){
@@ -365,14 +428,14 @@ final class RemoteInputOverlay {
                     int index=latin.indexOf(cell.normal);
                     if(index>=0)label=String.valueOf((shift?shiftedHangul:hangul).charAt(index));
                 }
-                p.setColor(Color.WHITE);p.setTextAlign(Paint.Align.CENTER);
+                p.setColor(Color.WHITE);p.setAlpha(prefs.getInt("kb4_keys",233));p.setTextAlign(Paint.Align.CENTER);
                 p.setTextSize(Math.max(1,Math.min(cell.box.height()*.46f,Math.min(dp(16),cell.box.width()/(Math.max(1,label.length())*.61f)))));
                 c.drawText(label,cell.box.centerX(),cell.box.centerY()-(p.ascent()+p.descent())/2,p);
             }
             float g=grip();p.setColor(0xffaebbc8);p.setStrokeWidth(dp(2));p.setStyle(Paint.Style.STROKE);
             c.drawLine(g*.25f,g*.8f,g*.25f,g*.25f,p);c.drawLine(g*.25f,g*.25f,g*.8f,g*.25f,p);
             float w=getWidth(),h=getHeight();c.drawLine(w-g*.25f,h-g*.8f,w-g*.25f,h-g*.25f,p);c.drawLine(w-g*.25f,h-g*.25f,w-g*.8f,h-g*.25f,p);
-            c.drawLine(w*.43f,g*.48f,w*.57f,g*.48f,p);p.setStyle(Paint.Style.FILL);
+            p.setStyle(Paint.Style.FILL);
         }
         private float px(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawX()-e.getX(0)+e.getX(i)-loc[0];}
         private float py(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawY()-e.getY(0)+e.getY(i)-loc[1];}
@@ -381,7 +444,7 @@ final class RemoteInputOverlay {
             if(tl<0||br<0||resizing)return;
             int a=e.findPointerIndex(tl),b=e.findPointerIndex(br);if(a<0||b<0)return;
             for(int k:new ArrayList<>(fingers.values()))up(k);fingers.clear();
-            resizing=true;drag=-1;
+            resizing=true;cornerMoved=true;drag=-1;
             ax=px(e,a);ay=py(e,a);bx=px(e,b);by=py(e,b);
             sx=getX();sy=getY();ex=sx+getWidth();ey=sy+getHeight();
         }
@@ -390,11 +453,10 @@ final class RemoteInputOverlay {
             if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN){
                 float x=e.getX(i),y=e.getY(i),g=grip();
                 if(x<=g*1.5f&&y<=g){
-                    tl=id;
+                    tl=id;cornerMoved=false;
                     if(br<0){drag=id;dx=px(e,i);dy=py(e,i);ox=getX();oy=getY();}
                 }
-                else if(x>=getWidth()-g*1.5f&&y>=getHeight()-g)br=id;
-                else if(y<g&&drag<0&&tl<0&&br<0){drag=id;dx=px(e,i);dy=py(e,i);ox=getX();oy=getY();}
+                else if(x>=getWidth()-g*1.5f&&y>=getHeight()-g){br=id;if(tl<0){cornerMoved=false;bx=px(e,i);by=py(e,i);}}
                 else if(!resizing&&drag<0){
                     KeyCell cell=hit(x,y);
                     if(cell!=null){int k=cell.code;
@@ -422,12 +484,14 @@ final class RemoteInputOverlay {
                         float bottom=clamp(ey+py(e,b)-by,top+minH,layer.getHeight());
                         rect(left,top,right-left,bottom-top);
                     }
-                }else if(drag>=0){int d=e.findPointerIndex(drag);if(d>=0)move(this,ox+px(e,d)-dx,oy+py(e,d)-dy);}
+                }else if(drag>=0){int d=e.findPointerIndex(drag);if(d>=0){float mx=px(e,d)-dx,my=py(e,d)-dy;if(Math.abs(mx)+Math.abs(my)>dp(4))cornerMoved=true;if(cornerMoved)move(this,ox+mx,oy+my);}}
+                else if(br>=0){int d=e.findPointerIndex(br);if(d>=0&&Math.abs(px(e,d)-bx)+Math.abs(py(e,d)-by)>dp(4))cornerMoved=true;}
                 return true;
             }
             if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP){
                 Integer k=fingers.remove(id);if(k!=null)up(k);
-                if(id==drag){drag=-1;saveRect();}
+                if((id==tl||id==br)&&!cornerMoved&&!resizing){int tap=id==tl?KeyEvent.KEYCODE_ESCAPE:KeyEvent.KEYCODE_DPAD_RIGHT;down(tap);up(tap);}
+                if(id==drag){drag=-1;if(cornerMoved)saveRect();}
                 if(id==tl||id==br){if(resizing)saveRect();resizing=false;if(id==tl)tl=-1;if(id==br)br=-1;
                     if(tl>=0){int a=e.findPointerIndex(tl);if(a>=0){drag=tl;dx=px(e,a);dy=py(e,a);ox=getX();oy=getY();}}}
                 invalidate();return true;
