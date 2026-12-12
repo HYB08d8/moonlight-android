@@ -95,6 +95,58 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private int lastButtonState = 0;
     private boolean volumeLeftHeld, volumeRightHeld;
     private final boolean[] overlayMouseHeld = new boolean[6];
+    private boolean cursorOnlyTouch;
+    private int cursorTouchId=-1;
+    private float cursorTouchX,cursorTouchY, cursorRemainderX,cursorRemainderY;
+
+    private boolean customMouseHeld() {
+        if (volumeLeftHeld || volumeRightHeld) return true;
+        for (boolean held : overlayMouseHeld) if (held) return true;
+        return false;
+    }
+
+    // When a physical or custom mouse button owns the click, the other
+    // finger moves only the cursor; do not generate another touch click.
+    private boolean handleCustomMouseDrag(View view, MotionEvent event) {
+        int action=event.getActionMasked();
+        if (action==MotionEvent.ACTION_DOWN) {
+            cursorOnlyTouch=customMouseHeld();
+            cursorTouchId=cursorOnlyTouch?event.getPointerId(0):-1;
+            cursorTouchX=event.getX(0);cursorTouchY=event.getY(0);
+            cursorRemainderX=cursorRemainderY=0;
+        }
+        if (!cursorOnlyTouch) return false;
+        int index=event.findPointerIndex(cursorTouchId);
+        if (index>=0 && (action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_MOVE)) {
+            float x=event.getX(index),y=event.getY(index);
+            int width=streamView.getWidth(),height=streamView.getHeight();
+            if (width>0 && height>0) {
+                if (prefConfig.touchscreenTrackpad) {
+                    cursorRemainderX+=(x-cursorTouchX)*REFERENCE_HORIZ_RES/width;
+                    cursorRemainderY+=(y-cursorTouchY)*REFERENCE_VERT_RES/height;
+                    short dx=(short)cursorRemainderX,dy=(short)cursorRemainderY;
+                    cursorRemainderX-=dx;cursorRemainderY-=dy;
+                    if (dx!=0||dy!=0) {
+                        if (prefConfig.absoluteMouseMode) conn.sendMouseMoveAsMousePosition(dx,dy,(short)width,(short)height);
+                        else conn.sendMouseMove(dx,dy);
+                    }
+                } else {
+                    if(view!=streamView){x-=streamView.getX();y-=streamView.getY();}
+                    conn.sendMousePosition((short)Math.max(0,Math.min(width,x)),(short)Math.max(0,Math.min(height,y)),(short)width,(short)height);
+                }
+            }
+            cursorTouchX=event.getX(index);cursorTouchY=event.getY(index);
+        }
+        if (action==MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex())==cursorTouchId) {
+            int next=event.getActionIndex()==0?1:0;
+            cursorTouchId=event.getPointerId(next);
+            cursorTouchX=event.getX(next);cursorTouchY=event.getY(next);
+        }
+        if (action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL) {
+            cursorOnlyTouch=false;cursorTouchId=-1;
+        }
+        return true;
+    }
 
     private void sendOverlayInput(int key, boolean down) {
         if (!connected || conn == null) return;
@@ -2056,6 +2108,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // Ignore presses when the virtual controller is being configured
                     return true;
                 }
+
+                if (handleCustomMouseDrag(view, event)) return true;
 
                 // If this is the parent view, we'll offset our coordinates to appear as if they
                 // are relative to the StreamView like our StreamView touch events are.
