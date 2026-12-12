@@ -160,6 +160,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (hWheel != 0) conn.sendMouseHighResHScroll((short)hWheel);
     }
 
+    // Custom overlay input codes -101 through -115 follow this protocol order.
+    private static final int[] OVERLAY_PAD_FLAGS={
+        ControllerPacket.A_FLAG,ControllerPacket.B_FLAG,ControllerPacket.X_FLAG,ControllerPacket.Y_FLAG,
+        ControllerPacket.LB_FLAG,ControllerPacket.RB_FLAG,ControllerPacket.UP_FLAG,ControllerPacket.LEFT_FLAG,
+        ControllerPacket.DOWN_FLAG,ControllerPacket.RIGHT_FLAG,ControllerPacket.PLAY_FLAG,ControllerPacket.BACK_FLAG,
+        ControllerPacket.LS_CLK_FLAG,ControllerPacket.RS_CLK_FLAG,ControllerPacket.SPECIAL_BUTTON_FLAG
+    };
     private int overlayPadButtons;
     private byte overlayPadLT,overlayPadRT;
     private short overlayPadLX,overlayPadLY,overlayPadRX,overlayPadRY;
@@ -171,13 +178,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void sendOverlayInput(int key, boolean down) {
         if (!connected || conn == null) return;
         if(key<=-101&&key>=-116){
-            int[] flags={ControllerPacket.A_FLAG,ControllerPacket.B_FLAG,ControllerPacket.X_FLAG,ControllerPacket.Y_FLAG,
-                ControllerPacket.LB_FLAG,ControllerPacket.RB_FLAG,ControllerPacket.UP_FLAG,ControllerPacket.LEFT_FLAG,
-                ControllerPacket.DOWN_FLAG,ControllerPacket.RIGHT_FLAG,ControllerPacket.PLAY_FLAG,ControllerPacket.BACK_FLAG,
-                ControllerPacket.LS_CLK_FLAG,ControllerPacket.RS_CLK_FLAG,ControllerPacket.SPECIAL_BUTTON_FLAG};
+
             int index=-key-101;
             if(index==15)overlayPadLT=(byte)(down?255:0);
-            else if(down)overlayPadButtons|=flags[index];else overlayPadButtons&=~flags[index];
+            else if(down)overlayPadButtons|=OVERLAY_PAD_FLAGS[index];else overlayPadButtons&=~OVERLAY_PAD_FLAGS[index];
             reportOverlayPad();return;
         }
         if(key==-117){overlayPadRT=(byte)(down?255:0);reportOverlayPad();return;}
