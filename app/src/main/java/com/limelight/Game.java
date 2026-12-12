@@ -94,6 +94,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
     private int lastButtonState = 0;
     private boolean volumeLeftHeld, volumeRightHeld;
+    private final boolean[] overlayMouseHeld = new boolean[6];
+
+    private void sendOverlayInput(int key, boolean down) {
+        if (!connected || conn == null) return;
+        if (key >= 0) {
+            keyboardEvent(down, (short) key);
+            return;
+        }
+        int index = -key - 10;
+        if (index < 1 || index > 5) return;
+        if (overlayMouseHeld[index] == down) return;
+        overlayMouseHeld[index] = down;
+        boolean volumeHeld = (index == MouseButtonPacket.BUTTON_LEFT && volumeLeftHeld)
+                || (index == MouseButtonPacket.BUTTON_RIGHT && volumeRightHeld);
+        if (!volumeHeld) {
+            if (down) conn.sendMouseButtonDown((byte) index);
+            else conn.sendMouseButtonUp((byte) index);
+        }
+    }
     private RemoteInputOverlay remoteInputOverlay;
 
     private boolean volumeMouseEnabled() {
@@ -107,6 +126,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (volumeRightHeld) conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
         }
         volumeLeftHeld = volumeRightHeld = false;
+        java.util.Arrays.fill(overlayMouseHeld, false);
     }
 
     @Override
@@ -117,10 +137,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             byte button = left ? MouseButtonPacket.BUTTON_LEFT : MouseButtonPacket.BUTTON_RIGHT;
             boolean held = left ? volumeLeftHeld : volumeRightHeld;
             if (event.getAction() == KeyEvent.ACTION_DOWN && !held && event.getRepeatCount() == 0) {
-                conn.sendMouseButtonDown(button);
+                if (!overlayMouseHeld[button]) conn.sendMouseButtonDown(button);
                 if (left) volumeLeftHeld = true; else volumeRightHeld = true;
             } else if (event.getAction() == KeyEvent.ACTION_UP && held) {
-                conn.sendMouseButtonUp(button);
+                if (!overlayMouseHeld[button]) conn.sendMouseButtonUp(button);
                 if (left) volumeLeftHeld = false; else volumeRightHeld = false;
             }
             return true;
@@ -2453,7 +2473,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connecting = false;
                 if (remoteInputOverlay == null) {
                     remoteInputOverlay = new RemoteInputOverlay(Game.this, (FrameLayout) streamView.getParent(),
-                            (key, down) -> { if (connected) keyboardEvent(down, (short) key); },
+                            Game.this::sendOverlayInput,
                             () -> releaseRemoteInput());
                 }
                 updatePipAutoEnter();
