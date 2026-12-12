@@ -428,7 +428,7 @@ final class RemoteInputOverlay {
         String[] directions={"W","A","S","D"}; // up, left, down, right
         boolean centerEnabled;
         String center="LMB";
-        int speed=600, wheelSpeed=600;
+        int speed=600, wheelSpeed=600, deadzone=10;
         boolean isJoystick(){return !type.equals("button");}
         Shortcut(String id,String function,String label){this.id=id;this.function=function;this.label=label;}
         String caption(){return label.isEmpty()?(isJoystick()?(type.equals("round")?"Round joystick":"D-pad"):function):label;}
@@ -452,6 +452,7 @@ final class RemoteInputOverlay {
                         m.centerEnabled=row.optBoolean("centerEnabled",false);m.center=row.optString("center","LMB");
                         m.speed=Math.max(1,Math.min(3000,row.optInt("speed",600)));
                         m.wheelSpeed=Math.max(1,Math.min(2400,row.optInt("wheelSpeed",600)));
+                        m.deadzone=Math.max(0,Math.min(90,row.optInt("deadzone",10)));
                         shortcutModels.add(m);
                     }else if(f.equalsIgnoreCase("Keyboard")||parse(f)!=null)shortcutModels.add(new Shortcut(row.getString("id"),f,row.optString("label","")));
                 }
@@ -473,7 +474,7 @@ final class RemoteInputOverlay {
                 if(m.isJoystick()){
                     JSONArray dirs=new JSONArray();for(String dir:m.directions)dirs.put(dir);
                     row.put("directions",dirs);row.put("centerEnabled",m.centerEnabled);row.put("center",m.center);
-                    row.put("speed",m.speed);row.put("wheelSpeed",m.wheelSpeed);
+                    row.put("speed",m.speed);row.put("wheelSpeed",m.wheelSpeed);row.put("deadzone",m.deadzone);
                 }
                 rows.put(row);}
             catch(JSONException e){throw new IllegalStateException(e);}
@@ -657,7 +658,7 @@ final class RemoteInputOverlay {
         final DirectionEditor[] dirs=new DirectionEditor[4];
         final DirectionEditor center;
         final CheckBox tap;
-        final SeekBar speed,wheelSpeed;
+        final SeekBar speed,wheelSpeed,deadzone;
         final android.widget.RadioGroup type;
         final EditText label;
         JoystickEditor(LinearLayout body,Shortcut model){
@@ -678,6 +679,8 @@ final class RemoteInputOverlay {
             tap=new CheckBox(game);tap.setText("Enable center tap");tap.setChecked(model.centerEnabled);body.addView(tap);
             center=new DirectionEditor(body,"Center",model.center);center.button.setEnabled(tap.isChecked());
             tap.setOnCheckedChangeListener((b,c)->center.button.setEnabled(c));
+            heading(body,"Dead zone (radius %)");
+            deadzone=slider(body,"Dead zone %",90,model.deadzone);
             heading(body,"Continuous input speed");
             speed=slider(body,"Mouse / sec",3000,model.speed);
             wheelSpeed=slider(body,"Wheel / sec",2400,model.wheelSpeed);
@@ -692,7 +695,7 @@ final class RemoteInputOverlay {
             m.label=label.getText().toString().trim();
             for(int i=0;i<4;i++)m.directions[i]=dirs[i].value();
             m.centerEnabled=tap.isChecked();m.center=center.value();
-            m.speed=Math.max(1,speed.getProgress());m.wheelSpeed=Math.max(1,wheelSpeed.getProgress());
+            m.speed=Math.max(1,speed.getProgress());m.wheelSpeed=Math.max(1,wheelSpeed.getProgress());m.deadzone=deadzone.getProgress();
             return true;
         }
     }
@@ -749,7 +752,7 @@ final class RemoteInputOverlay {
             float len=(float)Math.hypot(nx,ny);
             if(len>1){nx/=len;ny/=len;len=1;}
             java.util.Arrays.fill(strength,0);
-            if(len>.28f){
+            if(len>model.deadzone/100f){
                 tapCandidate=false;
                 float ax=Math.abs(nx),ay=Math.abs(ny);
                 boolean horizontal=ax>=ay*.4142f,vertical=ay>=ax*.4142f;
