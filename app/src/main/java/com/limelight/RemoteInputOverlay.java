@@ -610,7 +610,10 @@ final class RemoteInputOverlay {
                         m.zone=row.optBoolean("zone",false);m.zoneStickSize=Math.max(30,Math.min(400,row.optInt("zoneStickSize",120)));
                         m.speed=Math.max(1,Math.min(3000,row.optInt("speed",600)));
                         m.wheelSpeed=Math.max(1,Math.min(2400,row.optInt("wheelSpeed",600)));
-                        m.deadzone=Math.max(0,Math.min(90,row.optInt("deadzone",10)));
+                        int defaultDeadzone=type.equals("cross")?3:10;
+                        m.deadzone=Math.max(0,Math.min(90,row.optInt("deadzone",defaultDeadzone)));
+                        // Only migrate the old shared default; preserve other existing values.
+                        if(type.equals("cross")&&!row.optBoolean("deadzone12",false)&&m.deadzone==10)m.deadzone=3;
                         shortcutModels.add(m);
                     }else if(validAction(f))shortcutModels.add(new Shortcut(row.getString("id"),f,row.optString("label","")));
                 }
@@ -633,7 +636,7 @@ final class RemoteInputOverlay {
                     JSONArray dirs=new JSONArray();for(String dir:m.directions)dirs.put(dir);
                     row.put("directions",dirs);row.put("centerEnabled",m.centerEnabled);row.put("center",m.center);
                     row.put("zone",m.zone);row.put("zoneStickSize",m.zoneStickSize);
-                    row.put("speed",m.speed);row.put("wheelSpeed",m.wheelSpeed);row.put("deadzone",m.deadzone);
+                    row.put("speed",m.speed);row.put("wheelSpeed",m.wheelSpeed);row.put("deadzone",m.deadzone);row.put("deadzone12",true);
                 }
                 rows.put(row);}
             catch(JSONException e){throw new IllegalStateException(e);}
@@ -658,7 +661,7 @@ final class RemoteInputOverlay {
             if(!isKeyboard&&!isTemplate&&keys==null)continue;
             TextView v=button(isTemplate&&model.label.isEmpty()?templateName(model.function.substring(9)):model.caption());int size=prefs.getInt("shortcutSize",52);
             v.setContentDescription(model.function);
-            addControl(v,model.id,size,38,0,Math.min(.85f,.12f+i*.13f),isKeyboard?this::toggleKeyboard:isTemplate?()->switchTemplate(model.function.substring(9)):null,keys,true);
+            addControl(v,model.id,size,38,0,Math.min(.85f,.12f+i*.13f),isKeyboard?this::toggleKeyboard:isTemplate?()->switchTemplate(model.function.substring(9),false):null,keys,true);
             if(hidden)v.setVisibility(View.GONE);
             shortcuts.add(v);i++;
         }
@@ -792,7 +795,8 @@ final class RemoteInputOverlay {
         }else if(findTemplate(activeTemplate)==null){activeTemplate=templates.get(0).optString("id");}
         persistTemplates();
     }
-    private void applyTemplate(JSONObject t){
+    private void applyTemplate(JSONObject t){applyTemplate(t,true);}
+    private void applyTemplate(JSONObject t,boolean notify){
         JSONObject settings=t.optJSONObject("settings");if(settings==null)return;
         release.run();
         SharedPreferences.Editor ed=prefs.edit();
@@ -813,12 +817,13 @@ final class RemoteInputOverlay {
         ArrayList<View> fixed=new ArrayList<>(controls);fixed.removeAll(shortcuts);fixed.add(eye);
         for(View v:fixed){Position p=(Position)v.getTag();v.getLayoutParams().width=prefs.getInt("size3_"+p.id+"w",p.width);v.getLayoutParams().height=prefs.getInt("size3_"+p.id+"h",p.height);v.requestLayout();}
         loadShortcuts();applyAllStyles();restoreAll();keyboard.invalidate();persistTemplates();
-        Toast.makeText(game,"Template: "+t.optString("name"),Toast.LENGTH_SHORT).show();
+        if(notify)Toast.makeText(game,"Template: "+t.optString("name"),Toast.LENGTH_SHORT).show();
     }
-    private void switchTemplate(String id){
+    private void switchTemplate(String id){switchTemplate(id,true);}
+    private void switchTemplate(String id,boolean notify){
         if(id.equals(activeTemplate))return;
-        JSONObject t=findTemplate(id);if(t==null){Toast.makeText(game,"Template not found: "+id,Toast.LENGTH_SHORT).show();return;}
-        saveActiveTemplate();applyTemplate(t);
+        JSONObject t=findTemplate(id);if(t==null){if(notify)Toast.makeText(game,"Template not found: "+id,Toast.LENGTH_SHORT).show();return;}
+        saveActiveTemplate();applyTemplate(t,notify);
     }
     private void pickTemplate(String title,java.util.function.Consumer<String> chosen){
         String[] names=new String[templates.size()];for(int i=0;i<names.length;i++){JSONObject t=templates.get(i);names[i]=t.optString("name")+(t.optString("id").equals(activeTemplate)?" (active)":"");}
@@ -1016,6 +1021,7 @@ final class RemoteInputOverlay {
             tap.setOnCheckedChangeListener((b,c)->center.button.setEnabled(c));
             heading(body,"Joystick dead zone");
             deadzone=slider(body,"Dead zone %",90,model.deadzone);
+            type.setOnCheckedChangeListener((group,id)->{int value=deadzone.getProgress();if(id==cross.getId()&&value==10)deadzone.setProgress(3);else if(id==round.getId()&&value==3)deadzone.setProgress(10);});
             heading(body,"Mouse & scroll speed");
             speed=slider(body,"Mouse (px/s)",3000,model.speed);
             wheelSpeed=slider(body,"Scroll speed",2400,model.wheelSpeed);
@@ -1166,6 +1172,13 @@ final class RemoteInputOverlay {
         @Override public boolean onTouchEvent(MotionEvent e){
             int a=e.getActionMasked(),i=e.getActionIndex();
             if(a==MotionEvent.ACTION_DOWN){
+                // A fixed D-pad starts only inside its visible circular base.
+                // Floating zones still accept the entire configured rectangular zone.
+                if(!model.zone&&model.type.equals("cross")){
+                    float hw=Math.max(1,getWidth()/2f),hh=Math.max(1,getHeight()/2f);
+                    float dx=(e.getX()-hw)/hw,dy=(e.getY()-hh)/hh;
+                    if(dx*dx+dy*dy>1f)return false;
+                }
                 pointer=e.getPointerId(0);began=lastTick=android.os.SystemClock.uptimeMillis();tapCandidate=true;
                 if(model.zone){originX=e.getX();originY=e.getY();showIndicator();}
                 update(e.getX(),e.getY());post(ticker);return true;
@@ -1205,27 +1218,36 @@ final class RemoteInputOverlay {
                 float tx=cx+nx*w*.28f,ty=cy+ny*h*.28f;
                 c.drawOval(tx-w*.19f,ty-h*.19f,tx+w*.19f,ty+h*.19f,paint);
             }else{
-                float left=w/3, right=2*w/3,top=h/3,bottom=2*h/3;
-                c.drawRoundRect(left,0,right,h,dp(5),dp(5),paint);
-                c.drawRoundRect(0,top,w,bottom,dp(5),dp(5),paint);
+                // Draw the circular base and the raised cross in one alpha layer,
+                // so their overlap never makes a transparent control more opaque.
+                int layerSave=c.saveLayerAlpha(0,0,w,h,alpha);
+                int base=buttonRgb(this);
+                int darker=Color.rgb(Math.round(Color.red(base)*.66f),Math.round(Color.green(base)*.66f),Math.round(Color.blue(base)*.66f));
+                paint.setStyle(Paint.Style.FILL);paint.setColor(darker);
+                c.drawOval(0,0,w,h,paint);
+                // Highlight the diagonal sector between both pressed arms.
+                float[] angle={225,315,45,135};
+                int[][] pairs={{0,1},{0,3},{2,3},{2,1}};
+                paint.setColor(0xff657e99);
+                for(int j=0;j<4;j++)if(strength[pairs[j][0]]>0&&strength[pairs[j][1]]>0)
+                    c.drawArc(1,1,w-1,h-1,angle[j]-22.5f,45,true,paint);
+                float left=w/3,right=2*w/3,top=h/3,bottom=2*h/3;
+                float corner=Math.min(radius(this,w/3,h/3),Math.min(w,h)/6);
+                paint.setColor(base);
+                c.drawRoundRect(left,0,right,h,corner,corner,paint);
+                c.drawRoundRect(0,top,w,bottom,corner,corner,paint);
                 float[][] rects={{left,0,right,top},{0,top,left,bottom},{left,bottom,right,h},{right,top,w,bottom}};
-                for(int i=0;i<4;i++){float[] r=rects[i];paint.setColor(strength[i]>0?withAlpha(0xff7898bb,alpha):color);
-                    c.drawRoundRect(r[0]+1,r[1]+1,r[2]-1,r[3]-1,dp(3),dp(3),paint);}
-                paint.setColor(withAlpha(0xff9ca9b7,alpha));paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(w,h)*.19f);
+                for(int i=0;i<4;i++)if(strength[i]>0){float[] r=rects[i];paint.setColor(0xff7898bb);
+                    c.drawRoundRect(r[0]+1,r[1]+1,r[2]-1,r[3]-1,corner,corner,paint);}
+                paint.setColor(0xffa9b7c6);paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(w,h)*.19f);
                 String[] arrows={"↑","←","↓","→"};
                 for(int i=0;i<4;i++){float[] r=rects[i];c.drawText(arrows[i],(r[0]+r[2])/2,(r[1]+r[3])/2-(paint.ascent()+paint.descent())/2,paint);}
+                c.restoreToCount(layerSave);
             }
             if(outlineEnabled(this)){
                 float st=Math.min(outlineWidth(this),Math.min(w,h)/4),in=st/2;
-                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(st);paint.setStrokeJoin(Paint.Join.ROUND);paint.setColor(outlineColor(this));
-                if(round)c.drawOval(in,in,w-in,h-in,paint);
-                else{
-                    float l=w/3,r=2*w/3,t=h/3,b=2*h/3;
-                    Path cross=new Path();cross.moveTo(l,in);cross.lineTo(r,in);cross.lineTo(r,t);cross.lineTo(w-in,t);
-                    cross.lineTo(w-in,b);cross.lineTo(r,b);cross.lineTo(r,h-in);cross.lineTo(l,h-in);
-                    cross.lineTo(l,b);cross.lineTo(in,b);cross.lineTo(in,t);cross.lineTo(l,t);cross.close();
-                    c.drawPath(cross,paint);
-                }
+                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(st);paint.setColor(outlineColor(this));
+                c.drawOval(in,in,w-in,h-in,paint);
                 paint.setStyle(Paint.Style.FILL);
             }
             if(model.centerEnabled){paint.setColor(withAlpha(0xffd7e0e8,alpha));c.drawCircle(cx,cy,Math.min(w,h)*.035f,paint);}
