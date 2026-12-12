@@ -47,6 +47,7 @@ final class RemoteInputOverlay {
     private final Paint controlPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float[] combinedAxes = new float[4];
     private static final String KEY_PREVIEW_ENABLED = "kb13_show_preview";
+    private static final String AUTO_RELEASE_MODIFIERS = "kb13_toggle_auto_release";
     private final ArrayList<View> controls = new ArrayList<>(), shortcuts = new ArrayList<>();
     private final ArrayList<Shortcut> shortcutModels = new ArrayList<>();
     private final Keyboard keyboard;
@@ -119,6 +120,12 @@ final class RemoteInputOverlay {
     private void toggleLock(int key) {
         if(locked.remove(key))up(key);else{locked.add(key);down(key);}
         keyboard.invalidate();
+    }
+    // Release only the keyboard's latched references, never physically held keys.
+    private void releaseToggledModifiers(){
+        if(locked.isEmpty()||!prefs.getBoolean(AUTO_RELEASE_MODIFIERS,true))return;
+        for(int key:locked)up(key);
+        locked.clear();keyboard.invalidate();
     }
     void releaseAll() {
         for(View v:shortcuts)if(v instanceof Joystick)((Joystick)v).stop();
@@ -1382,6 +1389,8 @@ final class RemoteInputOverlay {
         CheckBox ctrl=keyboardOption(body,"Ctrl","kb13_toggle_ctrl",true);
         CheckBox shift=keyboardOption(body,"Shift","kb13_toggle_shift",true);
         CheckBox alt=keyboardOption(body,"Alt","kb13_toggle_alt",true);
+        CheckBox autoRelease=keyboardOption(body,"Auto-release toggled modifiers",AUTO_RELEASE_MODIFIERS,true);
+        TextView autoHint=new TextView(game);autoHint.setText("Release toggled Ctrl, Shift and Alt when another key is released. Other toggle keys do not trigger this.");autoHint.setTextSize(12);body.addView(autoHint);
         heading(body,"Drag input");
         CheckBox wasd=keyboardOption(body,"Enable WASD drag","kb13_drag_wasd",false);
         CheckBox arrows=keyboardOption(body,"Enable arrow key drag","kb13_drag_arrows",false);
@@ -1389,6 +1398,7 @@ final class RemoteInputOverlay {
             release.run();SharedPreferences.Editor ed=prefs.edit();
             background.save(ed);key1.save(ed);key2.save(ed);
             ed.putBoolean(KEY_PREVIEW_ENABLED,highlight.isChecked()).putBoolean("kb13_toggle_ctrl",ctrl.isChecked()).putBoolean("kb13_toggle_shift",shift.isChecked()).putBoolean("kb13_toggle_alt",alt.isChecked())
+                .putBoolean(AUTO_RELEASE_MODIFIERS,autoRelease.isChecked())
                 .putBoolean("kb13_drag_wasd",wasd.isChecked()).putBoolean("kb13_drag_arrows",arrows.isChecked()).apply();
             keyboard.invalidate();
         }).setNegativeButton("Cancel",null).show();
@@ -1397,6 +1407,7 @@ final class RemoteInputOverlay {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final ArrayList<KeyCell> cells=new ArrayList<>();
         private final HashMap<Integer,Integer> fingers=new HashMap<>(),dragGroups=new HashMap<>();
+        private final HashSet<Integer> modifierReleasePointers=new HashSet<>();
         private final ArrayList<KeyPreview> previews=new ArrayList<>();
         private final Paint previewPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         private View previewLayer;
@@ -1482,7 +1493,7 @@ final class RemoteInputOverlay {
                 .putFloat("kb2_x",getX()/Math.max(1,layer.getWidth()-w))
                 .putFloat("kb2_y",getY()/Math.max(1,layer.getHeight()-h)).apply();
         }
-        void cancelPointers(){fingers.clear();dragGroups.clear();previews.clear();if(previewLayer!=null)previewLayer.invalidate();tl=br=drag=-1;resizing=false;cornerMoved=false;}
+        void cancelPointers(){fingers.clear();dragGroups.clear();modifierReleasePointers.clear();previews.clear();if(previewLayer!=null)previewLayer.invalidate();tl=br=drag=-1;resizing=false;cornerMoved=false;}
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);layoutKeys();}
         private static final float KEYBOARD_UNITS=15.25f;
         private void layoutKeys(){
@@ -1594,7 +1605,7 @@ final class RemoteInputOverlay {
         private void startResize(MotionEvent e){
             if(tl<0||br<0||resizing)return;
             int a=e.findPointerIndex(tl),b=e.findPointerIndex(br);if(a<0||b<0)return;
-            for(int k:new ArrayList<>(fingers.values()))up(k);fingers.clear();dragGroups.clear();
+            for(int k:new ArrayList<>(fingers.values()))up(k);fingers.clear();dragGroups.clear();modifierReleasePointers.clear();
             resizing=true;cornerMoved=true;drag=-1;
             ax=px(e,a);ay=py(e,a);bx=px(e,b);by=py(e,b);
             sx=getX();sy=getY();ex=sx+getWidth();ey=sy+getHeight();
@@ -1620,7 +1631,11 @@ final class RemoteInputOverlay {
                                 down(KeyEvent.KEYCODE_META_LEFT);down(KeyEvent.KEYCODE_SPACE);up(KeyEvent.KEYCODE_SPACE);up(KeyEvent.KEYCODE_META_LEFT);
                             }else{down(KeyEvent.KEYCODE_ALT_RIGHT);up(KeyEvent.KEYCODE_ALT_RIGHT);}
                         }
-                        else if(k>0){if(k==KeyEvent.KEYCODE_CAPS_LOCK)caps=!caps;down(k);fingers.put(id,k);int group=dragGroup(k);if(group!=0)dragGroups.put(id,group);}
+                        else if(k>0){
+                            if(k==KeyEvent.KEYCODE_CAPS_LOCK)caps=!caps;
+                            else modifierReleasePointers.add(id);
+                            down(k);fingers.put(id,k);int group=dragGroup(k);if(group!=0)dragGroups.put(id,group);
+                        }
                     }
                 }
                 startResize(e);invalidate();return true;
@@ -1643,7 +1658,9 @@ final class RemoteInputOverlay {
             }
             if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP){
                 dragGroups.remove(id);Integer k=fingers.remove(id);if(k!=null)up(k);
-                if((id==tl||id==br)&&!cornerMoved&&!resizing){int tap=id==tl?KeyEvent.KEYCODE_ESCAPE:KeyEvent.KEYCODE_DPAD_RIGHT;for(KeyCell cell:cells)if(cell.code==tap){preview(cell,displayedLabel(cell));break;}down(tap);up(tap);}
+                boolean consumeModifiers=modifierReleasePointers.remove(id);
+                if((id==tl||id==br)&&!cornerMoved&&!resizing){int tap=id==tl?KeyEvent.KEYCODE_ESCAPE:KeyEvent.KEYCODE_DPAD_RIGHT;down(tap);up(tap);consumeModifiers=true;}
+                if(consumeModifiers)releaseToggledModifiers();
                 if(id==drag){drag=-1;if(cornerMoved)saveRect();}
                 if(id==tl||id==br){if(resizing)saveRect();resizing=false;if(id==tl)tl=-1;if(id==br)br=-1;
                     if(tl>=0){int a=e.findPointerIndex(tl);if(a>=0){drag=tl;dx=px(e,a);dy=py(e,a);ox=getX();oy=getY();}}}
