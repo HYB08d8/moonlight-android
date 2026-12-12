@@ -2,9 +2,8 @@ name: CI
 
 on:
   push:
-  pull_request:
     branches:
-      - master
+      - custom-input
   workflow_dispatch:
 
 concurrency:
@@ -17,6 +16,7 @@ permissions:
 jobs:
   build:
     name: Build
+    if: github.repository == 'HYB08d8/moonlight-android' && github.ref == 'refs/heads/custom-input'
     runs-on: ubuntu-latest
 
     steps:
@@ -42,17 +42,45 @@ jobs:
       - name: Build and check
         run: ./gradlew assembleNonRootDebug
 
+      - name: Sign and verify APK with permanent key
+        env:
+          REMOTE_SIGNING_BUNDLE: ${{ secrets.MOONLIGHT_SIGNING_BUNDLE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$REMOTE_SIGNING_BUNDLE" || "$REMOTE_SIGNING_BUNDLE" != *:* ]]; then
+            echo "::error::Missing MOONLIGHT_SIGNING_BUNDLE repository secret. Configure it before rerunning this workflow."
+            exit 1
+          fi
+          umask 077
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          export REMOTE_KEY_PASSWORD="${REMOTE_SIGNING_BUNDLE%%:*}"
+          echo "::add-mask::$REMOTE_KEY_PASSWORD"
+          printf '%s' "${REMOTE_SIGNING_BUNDLE#*:}" | base64 --decode > "$keydir/remote.p12"
+          unset REMOTE_SIGNING_BUNDLE
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -x "$signer"
+          mkdir -p signed-apk
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/nonRoot/debug/*.apk)
+          if (( ${#apks[@]} == 0 )); then
+            echo "::error::No APK generated"
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            output="signed-apk/$(basename "$apk")"
+            "$signer" sign --ks "$keydir/remote.p12" --ks-type PKCS12 --ks-key-alias remote \
+              --ks-pass env:REMOTE_KEY_PASSWORD --key-pass env:REMOTE_KEY_PASSWORD \
+              --out "$output" "$apk"
+            cert="$("$signer" verify --print-certs "$output")"
+            printf '%s\n' "$cert"
+            grep -Fq 'certificate SHA-256 digest: dc2286820c69f4cb6d19fe52b2a6f93ee888d12f50c4d7ce7de8716b8aae5627' <<< "$cert"
+          done
+
       - name: Upload installable APK
         uses: actions/upload-artifact@v7
         with:
           name: Moonlight-Custom-APK
-          path: app/build/outputs/apk/nonRoot/debug/*.apk
+          path: signed-apk/*.apk
           if-no-files-found: error
-
-      - name: Upload lint reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: lint-reports
-          path: app/build/reports/lint-results-*.html
-          if-no-files-found: ignore
