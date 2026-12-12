@@ -12,8 +12,8 @@
     "koreanWinSpace": false,
     "shortcutSize": 52,
     "shortcuts": "Esc;Ctrl+C;Ctrl+V;Alt+Tab;LMB;RMB",
-    "kb13_drag_arrows": true,
-    "kb13_drag_wasd": true,
+    "kb13_drag_arrows": false,
+    "kb13_drag_wasd": false,
     "kb13_toggle_shift": true,
     "kb13_toggle_ctrl": true,
     "kb13_toggle_alt": true,
@@ -198,6 +198,7 @@
     "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_a": 255,
     "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_outlineOverride": false,
     "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_outlineA": 255,
-    "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_outlineWidth": 2
+    "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_outlineWidth": 2,
+    "kb13_toggle_auto_release": true
   }
 }
