@@ -1317,25 +1317,38 @@ final class RemoteInputOverlay {
         }
         Keyboard(){super(game);setFocusable(false);setClickable(true);setContentDescription("Floating remote keyboard");}
         private final class KeyPreview {
-            final String label;final int code;final float x,y,size;final long time;
-            KeyPreview(KeyCell cell,String label){this.label=label;code=cell.code;x=cell.box.centerX();y=cell.box.top;size=Math.max(dp(17),Math.min(dp(32),cell.box.height()*.85f));time=android.os.SystemClock.uptimeMillis();}
+            final String label;final long time;
+            float fromSlot,targetSlot;
+            long slideStarted;
+            KeyPreview(String label,long now){this.label=label;time=now;slideStarted=now;}
+            float slotAt(long now){
+                float t=clamp((now-slideStarted)/145f,0,1);
+                float ease=1-(1-t)*(1-t)*(1-t);
+                return fromSlot+(targetSlot-fromSlot)*ease;
+            }
+            void pushLeft(long now){fromSlot=slotAt(now);targetSlot-=1;slideStarted=now;}
         }
         void attachPreview(){
             previewLayer=new View(game){
                 @Override protected void onDraw(Canvas c){
                     if(!keyboardOpen||hidden){previews.clear();return;}
                     long now=android.os.SystemClock.uptimeMillis();
-                    for(int i=previews.size()-1;i>=0;i--){
+                    float size=Math.max(dp(17),Math.min(dp(32),Keyboard.this.getHeight()/5f*.85f));
+                    previewPaint.setTextAlign(Paint.Align.CENTER);previewPaint.setTextSize(size);
+                    previewPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    float center=Keyboard.this.getX()+Keyboard.this.getWidth()/2f;
+                    float baseline=Math.max(-previewPaint.ascent()+dp(2),Keyboard.this.getY()-dp(5));
+                    float advance=Math.max(size*.85f,previewPaint.measureText("W")+dp(3));
+                    for(int i=0;i<previews.size();){
                         KeyPreview v=previews.get(i);float age=now-v.time;
-                        if(age>=750){previews.remove(i);continue;}
-                        float a=age<=180?1f:1f-(age-180)/570f;
-                        previewPaint.setTextAlign(Paint.Align.CENTER);previewPaint.setTextSize(v.size);
-                        previewPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                        if(age>=1050){previews.remove(i);continue;}
+                        float a=age<=300?1f:1f-(age-300)/750f;
+                        float x=center+v.slotAt(now)*advance;
+                        if(x<Keyboard.this.getX()+size/2f){previews.remove(i);continue;}
                         previewPaint.setColor(withAlpha(Color.WHITE,Math.round(255*a)));
                         previewPaint.setShadowLayer(dp(2),0,dp(1),withAlpha(Color.BLACK,Math.round(220*a)));
-                        float x=clamp(Keyboard.this.getX()+v.x,previewPaint.measureText(v.label)/2+dp(2),getWidth()-previewPaint.measureText(v.label)/2-dp(2));
-                        float y=Math.max(-previewPaint.ascent()+dp(2),Keyboard.this.getY()+v.y-dp(3)-age/750f*dp(9));
-                        c.drawText(v.label,x,y,previewPaint);
+                        c.drawText(v.label,x,baseline,previewPaint);
+                        i++;
                     }
                     if(!previews.isEmpty())postInvalidateOnAnimation();
                 }
@@ -1344,10 +1357,13 @@ final class RemoteInputOverlay {
             layer.addView(previewLayer,new FrameLayout.LayoutParams(-1,-1,Gravity.TOP|Gravity.LEFT));
         }
         void preview(KeyCell cell,String label){
-            if(previewLayer==null)return;
-            for(int i=previews.size()-1;i>=0;i--)if(previews.get(i).code==cell.code)previews.remove(i);
+            // Only printable character keys. Space is intentionally invisible.
+            if(previewLayer==null||!cell.key1||cell.code==KeyEvent.KEYCODE_SPACE)return;
+            long now=android.os.SystemClock.uptimeMillis();
+            for(int i=previews.size()-1;i>=0;i--)if(now-previews.get(i).time>=1050)previews.remove(i);
+            for(KeyPreview v:previews)v.pushLeft(now);
             while(previews.size()>=12)previews.remove(0);
-            previews.add(new KeyPreview(cell,label));previewLayer.bringToFront();previewLayer.invalidate();
+            previews.add(new KeyPreview(label,now));previewLayer.bringToFront();previewLayer.invalidate();
         }
         private float grip(){return Math.min(dp(22),getHeight()*.12f);}
         private void rect(float x,float y,float w,float h) {
@@ -1373,26 +1389,27 @@ final class RemoteInputOverlay {
         }
         void cancelPointers(){fingers.clear();dragGroups.clear();previews.clear();if(previewLayer!=null)previewLayer.invalidate();tl=br=drag=-1;resizing=false;cornerMoved=false;}
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);layoutKeys();}
+        private static final float KEYBOARD_UNITS=15.25f;
         private void layoutKeys(){
             cells.clear();float h=getHeight()/5f;
             if(h<=0||getWidth()<=0)return;
-            // 16 units across, staggered QWERTY rows. Keep the existing grave key
-            // by sharing 1.25 units between Esc and grave; the right column is 1 unit.
-            row(0,h,new String[]{"Esc","\u0060","1","2","3","4","5","6","7","8","9","0","-","=","<-","Delete"},
-                new String[]{"Esc","~","!","@","#","$","%","^","&","*","(",")","_","+","<-","Delete"},
-                new float[]{.75f,.5f,1,1,1,1,1,1,1,1,1,1,1,1,1.75f,1});
-            row(h,h,new String[]{"Tab","q","w","e","r","t","y","u","i","o","p","[","]","\\","Insert"},
-                new String[]{"Tab","Q","W","E","R","T","Y","U","I","O","P","{","}","|","Insert"},
-                new float[]{1.5f,1,1,1,1,1,1,1,1,1,1,1,1,1.5f,1});
-            row(h*2,h,new String[]{"Caps","a","s","d","f","g","h","j","k","l",";","'","Enter","End"},
-                new String[]{"Caps","A","S","D","F","G","H","J","K","L",":","\"","Enter","End"},
-                new float[]{1.75f,1,1,1,1,1,1,1,1,1,1,1,2.25f,1});
+            // Preserve staggered rows. Remove the extra right column, retain grave
+            // at the right of row two, and align Hide with the slash key's right edge.
+            row(0,h,new String[]{"Esc","1","2","3","4","5","6","7","8","9","0","-","=","<-"},
+                new String[]{"Esc","!","@","#","$","%","^","&","*","(",")","_","+","<-"},
+                new float[]{1.25f,1,1,1,1,1,1,1,1,1,1,1,1,2});
+            row(h,h,new String[]{"Tab","q","w","e","r","t","y","u","i","o","p","[","]","\\","\u0060"},
+                new String[]{"Tab","Q","W","E","R","T","Y","U","I","O","P","{","}","|","~"},
+                new float[]{1.5f,1,1,1,1,1,1,1,1,1,1,1,1,1,.75f});
+            row(h*2,h,new String[]{"Caps","a","s","d","f","g","h","j","k","l",";","'","Enter"},
+                new String[]{"Caps","A","S","D","F","G","H","J","K","L",":","\"","Enter"},
+                new float[]{1.75f,1,1,1,1,1,1,1,1,1,1,1,2.5f});
             row(h*3,h,new String[]{"Shift","z","x","c","v","b","n","m",",",".","/","","↑",""},
                 new String[]{"Shift","Z","X","C","V","B","N","M","<",">","?","","↑",""},
-                new float[]{2.25f,1,1,1,1,1,1,1,1,1,1,1.75f,1,1});
-            row(h*4,h,new String[]{"Ctrl","Win","Alt","Space","한/영","Hide","","←","↓","→"},
-                new String[]{"Ctrl","Win","Alt","Space","한/영","Hide","","←","↓","→"},
-                new float[]{1.25f,1.25f,1.25f,6.25f,1.25f,1.25f,.5f,1,1,1});
+                new float[]{2.25f,1,1,1,1,1,1,1,1,1,1,1,1,1});
+            row(h*4,h,new String[]{"Ctrl","Win","Alt","Space","한/영","Hide","←","↓","→"},
+                new String[]{"Ctrl","Win","Alt","Space","한/영","Hide","←","↓","→"},
+                new float[]{1.25f,1.25f,1.25f,5.75f,1.25f,1.5f,1,1,1});
         }
         private int cellCode(String s){
             switch(s){case "↑":return KeyEvent.KEYCODE_DPAD_UP;case "←":return KeyEvent.KEYCODE_DPAD_LEFT;
@@ -1400,7 +1417,7 @@ final class RemoteInputOverlay {
                 case "한/영":return -2;case "Hide":return -3;default:return key(s);}
         }
         private void row(float y,float h,String[] labels,String[] shifted,float[] weights){
-            float unit=getWidth()/16f,x=0,gap=Math.min(dp(1),Math.min(unit,h)*.08f);
+            float unit=getWidth()/KEYBOARD_UNITS,x=0,gap=Math.min(dp(1),Math.min(unit,h)*.08f);
             for(int i=0;i<labels.length;i++){float width=unit*weights[i];
                 if(!labels[i].isEmpty())cells.add(new KeyCell(labels[i],shifted[i],cellCode(labels[i]),new RectF(x+gap,y+gap,x+width-gap,y+h-gap),new RectF(x,y,x+width,y+h)));
                 x+=width;}
@@ -1429,6 +1446,7 @@ final class RemoteInputOverlay {
                 String label=displayedLabel(cell);
                 int lum=(Color.red(color)*299+Color.green(color)*587+Color.blue(color)*114)/1000;
                 p.setColor(withAlpha(lum>160?Color.BLACK:Color.WHITE,alpha));p.setTextAlign(Paint.Align.CENTER);
+                if(cell.code==-3){drawHideIcon(c,cell.box);continue;}
                 p.setTextSize(Math.max(1,Math.min(cell.box.height()*.46f,Math.min(dp(16),cell.box.width()/(Math.max(1,label.length())*.61f)))));
                 c.drawText(label,cell.box.centerX(),cell.box.centerY()-(p.ascent()+p.descent())/2,p);
             }
@@ -1436,6 +1454,22 @@ final class RemoteInputOverlay {
             c.drawLine(g*.25f,g*.8f,g*.25f,g*.25f,p);c.drawLine(g*.25f,g*.25f,g*.8f,g*.25f,p);
             float w=getWidth(),h=getHeight();c.drawLine(w-g*.25f,h-g*.8f,w-g*.25f,h-g*.25f,p);c.drawLine(w-g*.25f,h-g*.25f,w-g*.8f,h-g*.25f,p);
             p.setStyle(Paint.Style.FILL);
+        }
+        private void drawHideIcon(Canvas c,RectF box){
+            float size=Math.min(box.width()*.70f,box.height()*.80f),cx=box.centerX(),cy=box.centerY()-size*.10f;
+            float left=cx-size*.5f,right=cx+size*.5f,top=cy-size*.32f,bottom=cy+size*.20f;
+            float stroke=Math.max(1,size*.055f);
+            p.setStrokeWidth(stroke);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);p.setStyle(Paint.Style.STROKE);
+            c.drawRoundRect(left,top,right,bottom,size*.08f,size*.08f,p);
+            for(int row=0;row<2;row++)for(int col=0;col<5;col++){
+                float x=left+size*(.16f+col*.17f),y=top+size*(.13f+row*.13f);
+                c.drawPoint(x,y,p);
+            }
+            c.drawLine(cx-size*.22f,bottom-size*.085f,cx+size*.22f,bottom-size*.085f,p);
+            float arrowY=bottom+size*.16f;
+            c.drawLine(cx-size*.14f,arrowY,cx,arrowY+size*.12f,p);
+            c.drawLine(cx,arrowY+size*.12f,cx+size*.14f,arrowY,p);
+            p.setStyle(Paint.Style.FILL);p.setStrokeCap(Paint.Cap.BUTT);
         }
         private float px(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawX()-e.getX(0)+e.getX(i)-loc[0];}
         private float py(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawY()-e.getY(0)+e.getY(i)-loc[1];}
