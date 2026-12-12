@@ -43,6 +43,10 @@ final class RemoteInputOverlay {
     private final SharedPreferences prefs;
     private final HashMap<Integer,Integer> held = new HashMap<>();
     private final HashSet<Integer> locked = new HashSet<>();
+    // Drawing and input are confined to the UI thread.
+    private final Paint controlPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float[] combinedAxes = new float[4];
+    private static final String KEY_PREVIEW_ENABLED = "kb13_show_preview";
     private final ArrayList<View> controls = new ArrayList<>(), shortcuts = new ArrayList<>();
     private final ArrayList<Shortcut> shortcutModels = new ArrayList<>();
     private final Keyboard keyboard;
@@ -86,7 +90,7 @@ final class RemoteInputOverlay {
         keyboardButton.setContentDescription("Toggle floating keyboard");
         addControl(keyboardButton,"keyboardToggle",40,36,.08f,1,this::toggleKeyboard,null,true);
         TextView settings=button("⚙");
-        settings.setContentDescription("Remote input settings");
+        settings.setContentDescription("Remote Input Settings");
         addControl(settings,"settings",40,36,.98f,0,this::menu,null,true);
         editButton=button("✥");
         editButton.setContentDescription("Edit button positions");
@@ -147,7 +151,9 @@ final class RemoteInputOverlay {
     }
     private int anchorOf(View v){
         Position p=(Position)v.getTag();
-        return Math.max(0,Math.min(7,prefs.getInt(anchorKey(p)+"point",nearestAnchor(v.getX(),v.getY(),v.getLayoutParams().width,v.getLayoutParams().height))));
+        String key=anchorKey(p)+"point";
+        if(prefs.contains(key))return Math.max(0,Math.min(7,prefs.getInt(key,0)));
+        return nearestAnchor(v.getX(),v.getY(),v.getLayoutParams().width,v.getLayoutParams().height);
     }
     private float anchorBaseX(int a,int w){return ANCHOR_X[a]*Math.max(0,layer.getWidth()-w);}
     private float anchorBaseY(int a,int h){return ANCHOR_Y[a]*Math.max(0,layer.getHeight()-h);}
@@ -223,7 +229,7 @@ final class RemoteInputOverlay {
         return value<0?Math.min(dp(5),Math.min(w,h)/2):Math.min(w,h)*value/200f;
     }
     private void drawRectStyle(Canvas c,View v,float w,float h,boolean fill,boolean outline){
-        Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint p=controlPaint;
         float radius=radius(v,w,h);
         if(fill){
             p.setColor(withAlpha(buttonRgb(v),buttonAlpha(v)));p.setStyle(Paint.Style.FILL);
@@ -356,7 +362,7 @@ final class RemoteInputOverlay {
         FunctionEditor fn=model==null||model.isJoystick()?null:new FunctionEditor(body,model);
         JoystickEditor joy=model!=null&&model.isJoystick()?new JoystickEditor(body,model):null;
         AnchorEditor layoutEditor=new AnchorEditor(body,v);
-        heading(body,"Button color & opacity (0–255)");
+        heading(body,"Button color & alpha (0–255)");
         int rgb=buttonRgb(v);
         SeekBar red=slider(body,"R",255,Color.red(rgb)),green=slider(body,"G",255,Color.green(rgb)),blue=slider(body,"B",255,Color.blue(rgb));
         CheckBox override=new CheckBox(game);override.setText("Override global button alpha");override.setChecked(customAlpha(p));body.addView(override);
@@ -691,8 +697,8 @@ final class RemoteInputOverlay {
             label=new EditText(game);label.setSingleLine(true);label.setHint("Button label (optional)");label.setText(model.label);body.addView(label);
             current=new TextView(game);current.setPadding(0,dp(5),0,dp(5));body.addView(current);
             LinearLayout buttons=new LinearLayout(game);
-            Button add=new Button(game);add.setText("Add key");buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));
-            Button remove=new Button(game);remove.setText("Remove last key");buttons.addView(remove,new LinearLayout.LayoutParams(0,-2,1));
+            Button add=new Button(game);add.setText("Add input");buttons.addView(add,new LinearLayout.LayoutParams(0,-2,1));
+            Button remove=new Button(game);remove.setText("Remove last input");buttons.addView(remove,new LinearLayout.LayoutParams(0,-2,1));
             body.addView(buttons);
             add.setOnClickListener(v->chooseCategory());
             remove.setOnClickListener(v->{if(!parts.isEmpty())parts.remove(parts.size()-1);refresh();});
@@ -700,8 +706,8 @@ final class RemoteInputOverlay {
         }
         void refresh(){current.setText(parts.isEmpty()?"No keys assigned":parts.size()==1&&templateAction(parts.get(0))?"Template: "+templateName(parts.get(0).substring(9)):android.text.TextUtils.join(" + ",parts));}
         void chooseCategory(){
-            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Punctuation","App actions","Xbox buttons","Change Template"};
-            new AlertDialog.Builder(game).setTitle("Add key").setItems(groups,(d,i)->{
+            String[] groups={"Letters & numbers","Modifiers & navigation","Function keys","Mouse buttons","Symbols","Overlay actions","Xbox buttons","Change Template"};
+            new AlertDialog.Builder(game).setTitle("Add input").setItems(groups,(d,i)->{
                 if(i==7){pickTemplate("Change Template",id->{parts.clear();parts.add("Template:"+id);refresh();});return;}
                 String[] keys;
                 switch(i){
@@ -724,7 +730,7 @@ final class RemoteInputOverlay {
         boolean commit(Shortcut model){
             String f=android.text.TextUtils.join("+",parts);
             if(f.isEmpty()||!validAction(f)){
-                Toast.makeText(game,"Select a valid function",Toast.LENGTH_SHORT).show();return false;
+                Toast.makeText(game,"Select a valid key mapping",Toast.LENGTH_SHORT).show();return false;
             }
             model.function=f;model.label=label.getText().toString().trim();return true;
         }
@@ -732,7 +738,7 @@ final class RemoteInputOverlay {
     private void addShortcut(){
         Shortcut model=new Shortcut("shortcut_"+UUID.randomUUID(),"","");
         LinearLayout body=column();FunctionEditor editor=new FunctionEditor(body,model);
-        AlertDialog dialog=new AlertDialog.Builder(game).setTitle("Add button").setView(body)
+        AlertDialog dialog=new AlertDialog.Builder(game).setTitle("Add Button").setView(body)
             .setPositiveButton("Add",null).setNegativeButton("Cancel",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
             if(!editor.commit(model))return;
@@ -911,7 +917,7 @@ final class RemoteInputOverlay {
         saveActiveTemplate();JSONObject t=findTemplate(activeTemplate);
         android.content.ClipboardManager cb=(android.content.ClipboardManager)game.getSystemService(Context.CLIPBOARD_SERVICE);
         cb.setPrimaryClip(android.content.ClipData.newPlainText("Moonlight Remote template",t.toString()));
-        Toast.makeText(game,"Template copied (JSON)",Toast.LENGTH_SHORT).show();
+        Toast.makeText(game,"Template copied to clipboard",Toast.LENGTH_SHORT).show();
     }
     private JSONObject validateTemplate(String raw) throws JSONException {
         if(raw.length()>2000000)throw new JSONException("Template too large");
@@ -922,7 +928,7 @@ final class RemoteInputOverlay {
             String k=it.next();if(!templatePref(k))throw new JSONException("Unknown setting");
             Object v=set.get(k);
             boolean string=k.equals("shortcutModels5")||k.equals("shortcuts");
-            boolean bool=k.equals("volumeMouse")||k.equals("koreanWinSpace")||k.startsWith("kb13_toggle_")||k.startsWith("kb13_drag_")||k.endsWith("_override")||k.endsWith("_outline")||k.endsWith("_outlineOverride");
+            boolean bool=k.equals("volumeMouse")||k.equals("koreanWinSpace")||k.startsWith("kb13_toggle_")||k.startsWith("kb13_drag_")||k.equals(KEY_PREVIEW_ENABLED)||k.endsWith("_override")||k.endsWith("_outline")||k.endsWith("_outlineOverride");
             if(string?!(v instanceof String):bool?!(v instanceof Boolean):!(v instanceof Number))throw new JSONException("Invalid setting type: "+k);
             if(k.startsWith("size3_")&&((Number)v).intValue()<=0)throw new JSONException("Invalid size");
             if(k.startsWith("anchor11_")){double n=((Number)v).doubleValue();if(!Double.isFinite(n)||Math.abs(n)>100000||(k.endsWith("_point")&&(n<0||n>7||n!=Math.rint(n)))||((k.endsWith("_w")||k.endsWith("_h"))&&n<=0))throw new JSONException("Invalid anchor setting");}
@@ -974,10 +980,10 @@ final class RemoteInputOverlay {
     }
     private void menu() {
         release.run();
-        String[] options={"Templates: "+templateName(activeTemplate),"Add button","Add joystick","Add joystick zone",
-            "Global opacity","Keyboard settings","Volume buttons as mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
-            "Korean input switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt")};
-        new AlertDialog.Builder(game).setTitle("Remote input settings").setItems(options,(d,i)->{
+        String[] options={"Templates: "+templateName(activeTemplate),"Add Button","Add Joystick","Add Joystick Zone",
+            "Global Opacity","Keyboard Settings","Volume Button Mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
+            "Language Switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt")};
+        new AlertDialog.Builder(game).setTitle("Remote Input Settings").setItems(options,(d,i)->{
             switch(i){
                 case 0:templateMenu();break;
                 case 1:addShortcut();break;
@@ -985,9 +991,9 @@ final class RemoteInputOverlay {
                 case 3:addJoystick(true);break;
                 case 4:{
                     LinearLayout body=column();
-                    SeekBar alpha=slider(body,"Button alpha",255,globalAlpha());
-                    SeekBar outlineAlpha=slider(body,"Outline alpha",255,globalOutlineAlpha());
-                    new AlertDialog.Builder(game).setTitle("Global opacity").setView(body).setPositiveButton("Save",(a,b)->{
+                    SeekBar alpha=slider(body,"Button opacity",255,globalAlpha());
+                    SeekBar outlineAlpha=slider(body,"Outline opacity",255,globalOutlineAlpha());
+                    new AlertDialog.Builder(game).setTitle("Global Opacity").setView(body).setPositiveButton("Save",(a,b)->{
                         prefs.edit().putFloat("shortcutAlpha",alpha.getProgress()/255f).putInt("globalOutlineAlpha9",outlineAlpha.getProgress()).apply();
                         applyAllStyles();
                     }).setNegativeButton("Cancel",null).show();break;
@@ -1036,7 +1042,7 @@ final class RemoteInputOverlay {
         void refresh(){button.setText(actions.isEmpty()?"None":android.text.TextUtils.join(" + ",actions));}
         String value(){return android.text.TextUtils.join("+",actions);}
         void editActions(){
-            String[] options={"Add action","Remove last key","Clear mapping"};
+            String[] options={"Add input","Remove last input","Clear mapping"};
             new AlertDialog.Builder(game).setTitle(title+": "+value()).setItems(options,(d,i)->{
                 if(i==0)pick();
                 else if(i==1){if(!actions.isEmpty())actions.remove(actions.size()-1);refresh();}
@@ -1044,7 +1050,7 @@ final class RemoteInputOverlay {
             }).setNegativeButton("Done",null).show();
         }
         void pick(){
-            String[] groups={"Letters / numbers","Modifiers / navigation","Function keys","Mouse buttons","Mouse movement","Mouse wheel","Xbox buttons","Xbox analog sticks"};
+            String[] groups={"Letters & numbers","Modifiers & navigation","Function keys","Mouse buttons","Mouse movement","Mouse wheel","Xbox buttons","Xbox analog sticks"};
             new AlertDialog.Builder(game).setTitle(title+" — add").setItems(groups,(d,i)->{
                 String[] choices;
                 switch(i){
@@ -1072,13 +1078,13 @@ final class RemoteInputOverlay {
             heading(body,"Joystick type");
             type=new android.widget.RadioGroup(game);type.setOrientation(LinearLayout.HORIZONTAL);
             android.widget.RadioButton round=new android.widget.RadioButton(game),cross=new android.widget.RadioButton(game);
-            round.setId(View.generateViewId());round.setText("Round");cross.setId(View.generateViewId());cross.setText("D-pad");
+            round.setId(View.generateViewId());round.setText("Round stick");cross.setId(View.generateViewId());cross.setText("D-pad");
             type.addView(round);type.addView(cross);type.check(model.type.equals("round")?round.getId():cross.getId());body.addView(type);
             type.setTag(round.getId());
             zone=new CheckBox(game);zone.setText("Floating joystick (zone)");zone.setChecked(model.zone);body.addView(zone);
             zoneSize=slider(body,"Joystick size (dp)",400,model.zoneStickSize);zoneSize.setEnabled(zone.isChecked());
             zone.setOnCheckedChangeListener((b,c)->zoneSize.setEnabled(c));
-            label=new EditText(game);label.setSingleLine(true);label.setHint("Label (optional)");label.setText(model.label);body.addView(label);
+            label=new EditText(game);label.setSingleLine(true);label.setHint("Button label (optional)");label.setText(model.label);body.addView(label);
             heading(body,"Direction mappings");
             LinearLayout presets=new LinearLayout(game);String[] names={"WASD","Arrows","Mouse","Wheel"};
             for(int i=0;i<names.length;i++){final int p=i;Button b=new Button(game);b.setText(names[i]);b.setTextSize(11);b.setPadding(0,0,0,0);
@@ -1090,14 +1096,14 @@ final class RemoteInputOverlay {
             body.addView(xboxPresets);
             String[] titles={"↑ Up","← Left","↓ Down","→ Right"};
             for(int i=0;i<4;i++)dirs[i]=new DirectionEditor(body,titles[i],model.directions[i]);
-            tap=new CheckBox(game);tap.setText("Center tap action");tap.setChecked(model.centerEnabled);body.addView(tap);
+            tap=new CheckBox(game);tap.setText("Enable center tap");tap.setChecked(model.centerEnabled);body.addView(tap);
             center=new DirectionEditor(body,"Center",model.center);center.button.setEnabled(tap.isChecked());
             tap.setOnCheckedChangeListener((b,c)->center.button.setEnabled(c));
-            heading(body,"Joystick dead zone");
+            heading(body,"Dead zone");
             deadzone=slider(body,"Dead zone %",90,model.deadzone);
             type.setOnCheckedChangeListener((group,id)->{int value=deadzone.getProgress();if(id==cross.getId()&&value==10)deadzone.setProgress(3);else if(id==round.getId()&&value==3)deadzone.setProgress(10);});
             heading(body,"Mouse & scroll speed");
-            speed=slider(body,"Mouse (px/s)",3000,model.speed);
+            speed=slider(body,"Mouse speed (px/s)",3000,model.speed);
             wheelSpeed=slider(body,"Scroll speed",2400,model.wheelSpeed);
         }
         void preset(int p){
@@ -1122,7 +1128,7 @@ final class RemoteInputOverlay {
     private void addJoystick(boolean zone){
         Shortcut model=new Shortcut("joystick_"+UUID.randomUUID(),"","");model.type="round";model.zone=zone;
         LinearLayout body=column();JoystickEditor editor=new JoystickEditor(body,model);
-        new AlertDialog.Builder(game).setTitle(zone?"Add joystick zone":"Add joystick").setView(scroll(body))
+        new AlertDialog.Builder(game).setTitle(zone?"Add Joystick Zone":"Add Joystick").setView(scroll(body))
             .setPositiveButton("Add",(d,i)->{editor.commit(model);shortcutModels.add(model);saveShortcuts();loadShortcuts();})
             .setNegativeButton("Cancel",null).show();
     }
@@ -1135,16 +1141,17 @@ final class RemoteInputOverlay {
     }
     private short axisValue(float n){return (short)Math.round(clamp(n,-1,1)*(n<0?32768:32767));}
     private void reportAxes(){
-        float[] combined=new float[4];
-        for(View v:shortcuts)if(v instanceof Joystick){float[] a=((Joystick)v).axes;for(int i=0;i<4;i++)combined[i]+=a[i];}
-        normalizeAxes(combined);game.sendOverlayAxes(axisValue(combined[0]),axisValue(combined[1]),axisValue(combined[2]),axisValue(combined[3]));
+        java.util.Arrays.fill(combinedAxes,0);
+        for(View v:shortcuts)if(v instanceof Joystick){float[] a=((Joystick)v).axes;for(int i=0;i<4;i++)combinedAxes[i]+=a[i];}
+        normalizeAxes(combinedAxes);game.sendOverlayAxes(axisValue(combinedAxes[0]),axisValue(combinedAxes[1]),axisValue(combinedAxes[2]),axisValue(combinedAxes[3]));
     }
     private final class Joystick extends View {
         final Shortcut model;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final int[][] codes=new int[4][];
         final java.util.LinkedHashSet<Integer> active=new java.util.LinkedHashSet<>();
-        final float[] strength=new float[4],axes=new float[4];
+        final float[] strength=new float[4],axes=new float[4],motionVector=new float[4],analogStrength=new float[4];
+        final boolean hasContinuousMotion;
         int pointer=-1;
         float nx,ny,rx,ry,rw,rhw;
         float originX,originY;
@@ -1165,7 +1172,12 @@ final class RemoteInputOverlay {
         }};
         Joystick(Shortcut model){
             super(game);this.model=model;setClickable(true);setFocusable(false);setContentDescription(model.caption());
-            for(int i=0;i<4;i++)codes[i]=joyParse(model.directions[i]);
+            boolean continuousMotion=false;
+            for(int i=0;i<4;i++){
+                codes[i]=joyParse(model.directions[i]);
+                for(int code:codes[i])if(continuous(code))continuousMotion=true;
+            }
+            hasContinuousMotion=continuousMotion;
         }
         void attachIndicator(){
             if(!model.zone)return;
@@ -1193,7 +1205,7 @@ final class RemoteInputOverlay {
             }
         }
         float[] vector(){
-            float[] v=new float[4];
+            float[] v=motionVector;java.util.Arrays.fill(v,0);
             for(int i=0;i<4;i++)if(strength[i]>0)for(int k:codes[i])if(continuous(k))applyVector(v,k,strength[i]);
             float len=(float)Math.hypot(v[0],v[1]);if(len>1){v[0]/=len;v[1]/=len;}
             v[2]=clamp(v[2],-1,1);v[3]=clamp(v[3],-1,1);return v;
@@ -1223,7 +1235,11 @@ final class RemoteInputOverlay {
         void updateAxes(float len){
             java.util.Arrays.fill(axes,0);
             if(len>model.deadzone/100f){
-                float[] amount=model.type.equals("round")?new float[]{Math.max(0,-ny),Math.max(0,-nx),Math.max(0,ny),Math.max(0,nx)}:strength;
+                float[] amount=strength;
+                if(model.type.equals("round")){
+                    analogStrength[0]=Math.max(0,-ny);analogStrength[1]=Math.max(0,-nx);
+                    analogStrength[2]=Math.max(0,ny);analogStrength[3]=Math.max(0,nx);amount=analogStrength;
+                }
                 for(int i=0;i<4;i++)for(int k:codes[i])if(axisCode(k))addAxis(axes,k,amount[i]);
                 normalizeAxes(axes);
             }
@@ -1257,7 +1273,7 @@ final class RemoteInputOverlay {
                 }
                 pointer=e.getPointerId(0);began=lastTick=android.os.SystemClock.uptimeMillis();tapCandidate=true;
                 if(model.zone){originX=e.getX();originY=e.getY();showIndicator();}
-                update(e.getX(),e.getY());post(ticker);return true;
+                update(e.getX(),e.getY());if(hasContinuousMotion)post(ticker);return true;
             }
             if(a==MotionEvent.ACTION_MOVE){int n=e.findPointerIndex(pointer);if(n>=0)update(e.getX(n),e.getY(n));}
             if(a==MotionEvent.ACTION_UP||(a==MotionEvent.ACTION_POINTER_UP&&e.getPointerId(i)==pointer)){
@@ -1357,19 +1373,22 @@ final class RemoteInputOverlay {
     private void keyboardSettingsDialog(){
         LinearLayout body=column();
         KeyboardColorEditor background=new KeyboardColorEditor(body,"Keyboard background","kb13_bg",keyboardColor("kb13_bg",0xff1a222d),keyboardAlpha("kb13_bg",prefs.getInt("kb4_bg",217)));
-        KeyboardColorEditor key1=new KeyboardColorEditor(body,"Key 1 — Letters, numbers, symbols & Space","kb13_key1",keyboardColor("kb13_key1",0xff414c5a),keyboardAlpha("kb13_key1",prefs.getInt("kb4_keys",233)));
+        KeyboardColorEditor key1=new KeyboardColorEditor(body,"Key 1 — Characters & Space","kb13_key1",keyboardColor("kb13_key1",0xff414c5a),keyboardAlpha("kb13_key1",prefs.getInt("kb4_keys",233)));
         KeyboardColorEditor key2=new KeyboardColorEditor(body,"Key 2 — Special keys","kb13_key2",keyboardColor("kb13_key2",0xff303b49),keyboardAlpha("kb13_key2",prefs.getInt("kb4_keys",233)));
-        heading(body,"Toggle modifiers");
+        heading(body,"Key feedback");
+        CheckBox highlight=keyboardOption(body,"Show typed characters",KEY_PREVIEW_ENABLED,true);
+        TextView hint=new TextView(game);hint.setText("Shows recent characters above the keyboard. WASD previews are hidden when WASD drag input is enabled.");hint.setTextSize(12);body.addView(hint);
+        heading(body,"Modifier toggle mode");
         CheckBox ctrl=keyboardOption(body,"Ctrl","kb13_toggle_ctrl",true);
         CheckBox shift=keyboardOption(body,"Shift","kb13_toggle_shift",true);
         CheckBox alt=keyboardOption(body,"Alt","kb13_toggle_alt",true);
-        heading(body,"Drag to change held key");
-        CheckBox wasd=keyboardOption(body,"WASD","kb13_drag_wasd",false);
-        CheckBox arrows=keyboardOption(body,"Arrow keys","kb13_drag_arrows",false);
-        new AlertDialog.Builder(game).setTitle("Keyboard settings").setView(scroll(body)).setPositiveButton("Save",(d,i)->{
+        heading(body,"Drag input");
+        CheckBox wasd=keyboardOption(body,"Enable WASD drag","kb13_drag_wasd",false);
+        CheckBox arrows=keyboardOption(body,"Enable arrow key drag","kb13_drag_arrows",false);
+        new AlertDialog.Builder(game).setTitle("Keyboard Settings").setView(scroll(body)).setPositiveButton("Save",(d,i)->{
             release.run();SharedPreferences.Editor ed=prefs.edit();
             background.save(ed);key1.save(ed);key2.save(ed);
-            ed.putBoolean("kb13_toggle_ctrl",ctrl.isChecked()).putBoolean("kb13_toggle_shift",shift.isChecked()).putBoolean("kb13_toggle_alt",alt.isChecked())
+            ed.putBoolean(KEY_PREVIEW_ENABLED,highlight.isChecked()).putBoolean("kb13_toggle_ctrl",ctrl.isChecked()).putBoolean("kb13_toggle_shift",shift.isChecked()).putBoolean("kb13_toggle_alt",alt.isChecked())
                 .putBoolean("kb13_drag_wasd",wasd.isChecked()).putBoolean("kb13_drag_arrows",arrows.isChecked()).apply();
             keyboard.invalidate();
         }).setNegativeButton("Cancel",null).show();
@@ -1433,7 +1452,8 @@ final class RemoteInputOverlay {
         }
         void preview(KeyCell cell,String label){
             // Only printable character keys. Space is intentionally invisible.
-            if(previewLayer==null||!cell.key1||cell.code==KeyEvent.KEYCODE_SPACE)return;
+            if(previewLayer==null||!cell.key1||cell.code==KeyEvent.KEYCODE_SPACE||!prefs.getBoolean(KEY_PREVIEW_ENABLED,true))return;
+            if(isWasd(cell.code)&&prefs.getBoolean("kb13_drag_wasd",false))return;
             long now=android.os.SystemClock.uptimeMillis();
             for(int i=previews.size()-1;i>=0;i--)if(now-previews.get(i).time>=1050)previews.remove(i);
             for(KeyPreview v:previews)v.pushLeft(now);
@@ -1513,10 +1533,13 @@ final class RemoteInputOverlay {
         @Override protected void onDraw(Canvas c){
             p.setStyle(Paint.Style.FILL);p.setColor(withAlpha(keyboardColor("kb13_bg",0xff1a222d),keyboardAlpha("kb13_bg",prefs.getInt("kb4_bg",217))));
             c.drawRoundRect(0,0,getWidth(),getHeight(),dp(6),dp(6),p);
+            // Read each color once per frame, not once per key.
+            int fallback=prefs.getInt("kb4_keys",233);
+            int alpha1=keyboardAlpha("kb13_key1",fallback),alpha2=keyboardAlpha("kb13_key2",fallback);
+            int color1=keyboardColor("kb13_key1",0xff414c5a),color2=keyboardColor("kb13_key2",0xff303b49);
             for(KeyCell cell:cells){
-                String prefix=cell.key1?"kb13_key1":"kb13_key2";
-                int alpha=keyboardAlpha(prefix,prefs.getInt("kb4_keys",233));
-                int color=held.containsKey(cell.code)||(cell.code==KeyEvent.KEYCODE_CAPS_LOCK&&caps)?0xff527cab:keyboardColor(prefix,cell.key1?0xff414c5a:0xff303b49);
+                int alpha=cell.key1?alpha1:alpha2;
+                int color=held.containsKey(cell.code)||(cell.code==KeyEvent.KEYCODE_CAPS_LOCK&&caps)?0xff527cab:(cell.key1?color1:color2);
                 p.setColor(withAlpha(color,alpha));c.drawRoundRect(cell.box,dp(3),dp(3),p);
                 String label=displayedLabel(cell);
                 int lum=(Color.red(color)*299+Color.green(color)*587+Color.blue(color)*114)/1000;
@@ -1549,20 +1572,24 @@ final class RemoteInputOverlay {
         private float px(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawX()-e.getX(0)+e.getX(i)-loc[0];}
         private float py(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawY()-e.getY(0)+e.getY(i)-loc[1];}
         private KeyCell hit(float x,float y){for(KeyCell cell:cells)if(cell.hitBox.contains(x,y))return cell;return null;}
+        private boolean isWasd(int key){return key==KeyEvent.KEYCODE_W||key==KeyEvent.KEYCODE_A||key==KeyEvent.KEYCODE_S||key==KeyEvent.KEYCODE_D;}
         private int dragGroup(int key){
-            if(prefs.getBoolean("kb13_drag_wasd",false)&&(key==KeyEvent.KEYCODE_W||key==KeyEvent.KEYCODE_A||key==KeyEvent.KEYCODE_S||key==KeyEvent.KEYCODE_D))return 1;
+            if(prefs.getBoolean("kb13_drag_wasd",false)&&isWasd(key))return 1;
             if(prefs.getBoolean("kb13_drag_arrows",false)&&(key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_LEFT||key==KeyEvent.KEYCODE_DPAD_DOWN||key==KeyEvent.KEYCODE_DPAD_RIGHT))return 2;
             return 0;
         }
         private void updateDragKeys(MotionEvent e){
+            if(dragGroups.isEmpty())return;
+            boolean changed=false;
             for(java.util.Map.Entry<Integer,Integer> entry:dragGroups.entrySet()){
                 int id=entry.getKey(),index=e.findPointerIndex(id);if(index<0)continue;
                 KeyCell cell=hit(e.getX(index),e.getY(index));int next=cell!=null&&dragGroup(cell.code)==entry.getValue()?cell.code:0;
                 int old=fingers.getOrDefault(id,0);if(next==old)continue;
+                changed=true;
                 if(old!=0){up(old);fingers.remove(id);}
-                if(next!=0){String label=displayedLabel(cell);down(next);fingers.put(id,next);preview(cell,label);}
+                if(next!=0){down(next);fingers.put(id,next);}
             }
-            invalidate();
+            if(changed)invalidate();
         }
         private void startResize(MotionEvent e){
             if(tl<0||br<0||resizing)return;
