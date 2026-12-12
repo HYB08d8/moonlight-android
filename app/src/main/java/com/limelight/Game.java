@@ -162,6 +162,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private int overlayPadButtons;
     private byte overlayPadLT,overlayPadRT;
+    private short overlayPadLX,overlayPadLY,overlayPadRX,overlayPadRY;
+    private void reportOverlayPad(){if(connected&&conn!=null&&controllerHandler!=null)controllerHandler.reportCustomPadState(overlayPadButtons,overlayPadLT,overlayPadRT,overlayPadLX,overlayPadLY,overlayPadRX,overlayPadRY);}
+    void sendOverlayAxes(short lx,short ly,short rx,short ry){
+        if(lx==overlayPadLX&&ly==overlayPadLY&&rx==overlayPadRX&&ry==overlayPadRY)return;
+        overlayPadLX=lx;overlayPadLY=ly;overlayPadRX=rx;overlayPadRY=ry;reportOverlayPad();
+    }
     private void sendOverlayInput(int key, boolean down) {
         if (!connected || conn == null) return;
         if(key<=-101&&key>=-116){
@@ -172,9 +178,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             int index=-key-101;
             if(index==15)overlayPadLT=(byte)(down?255:0);
             else if(down)overlayPadButtons|=flags[index];else overlayPadButtons&=~flags[index];
-            controllerHandler.reportCustomPadState(overlayPadButtons,overlayPadLT,overlayPadRT);return;
+            reportOverlayPad();return;
         }
-        if(key==-117){overlayPadRT=(byte)(down?255:0);controllerHandler.reportCustomPadState(overlayPadButtons,overlayPadLT,overlayPadRT);return;}
+        if(key==-117){overlayPadRT=(byte)(down?255:0);reportOverlayPad();return;}
         if (key >= 0) {
             keyboardEvent(down, (short) key);
             return;
@@ -204,6 +210,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         volumeLeftHeld = volumeRightHeld = false;
         java.util.Arrays.fill(overlayMouseHeld, false);
+        if(overlayPadButtons!=0||overlayPadLT!=0||overlayPadRT!=0||overlayPadLX!=0||overlayPadLY!=0||overlayPadRX!=0||overlayPadRY!=0){
+            overlayPadButtons=0;overlayPadLT=overlayPadRT=0;overlayPadLX=overlayPadLY=overlayPadRX=overlayPadRY=0;reportOverlayPad();
+        }
     }
 
     @Override
