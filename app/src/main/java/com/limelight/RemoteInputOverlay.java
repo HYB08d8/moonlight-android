@@ -1038,6 +1038,7 @@ final class RemoteInputOverlay {
             }
     }
 
+    private static final int WHEEL_DELTA=120;
     private static final int MOVE_UP=-21,MOVE_LEFT=-22,MOVE_DOWN=-23,MOVE_RIGHT=-24,
         WHEEL_UP=-25,WHEEL_LEFT=-26,WHEEL_DOWN=-27,WHEEL_RIGHT=-28;
     private static final String[] XBOX_AXES={"Xbox LS Up","Xbox LS Left","Xbox LS Down","Xbox LS Right","Xbox RS Up","Xbox RS Left","Xbox RS Down","Xbox RS Right"};
@@ -1187,6 +1188,7 @@ final class RemoteInputOverlay {
         final boolean hasContinuousMotion;
         int pointer=-1;
         float nx,ny,rx,ry,rw,rhw;
+        int wheelDirection,hWheelDirection;
         float originX,originY;
         View indicator;
         long began,lastTick;
@@ -1198,7 +1200,9 @@ final class RemoteInputOverlay {
             float[] v=vector();
             rx+=v[0]*model.speed*dt;ry+=v[1]*model.speed*dt;
             rw+=v[2]*model.wheelSpeed*dt;rhw+=v[3]*model.wheelSpeed*dt;
-            int dx=(int)rx,dy=(int)ry,w=(int)rw,hw=(int)rhw;
+            // Preserve fractional wheel motion locally; send only whole wheel detents.
+            int dx=(int)rx,dy=(int)ry;
+            int w=(int)(rw/WHEEL_DELTA)*WHEEL_DELTA,hw=(int)(rhw/WHEEL_DELTA)*WHEEL_DELTA;
             rx-=dx;ry-=dy;rw-=w;rhw-=hw;
             game.sendOverlayMotion(dx,dy,w,hw);
             postDelayed(this,16);
@@ -1243,6 +1247,17 @@ final class RemoteInputOverlay {
             float len=(float)Math.hypot(v[0],v[1]);if(len>1){v[0]/=len;v[1]/=len;}
             v[2]=clamp(v[2],-1,1);v[3]=clamp(v[3],-1,1);return v;
         }
+        private int scrollDirection(float value){return value>0?1:value<0?-1:0;}
+        private void updateWheelDirections(){
+            float[] v=vector();
+            int vertical=scrollDirection(v[2]),horizontal=scrollDirection(v[3]);
+            int w=0,hw=0;
+            // A new direction sends one notch immediately, so quick taps are recognized.
+            // Do not carry an unfinished notch across neutral or a direction reversal.
+            if(vertical!=wheelDirection){rw=0;wheelDirection=vertical;w=vertical*WHEEL_DELTA;}
+            if(horizontal!=hWheelDirection){rhw=0;hWheelDirection=horizontal;hw=horizontal*WHEEL_DELTA;}
+            if(w!=0||hw!=0)game.sendOverlayMotion(0,0,w,hw);
+        }
         void update(float x,float y){
             float hw=Math.max(1,model.zone?dp(model.zoneStickSize)/2f:getWidth()/2f),hh=Math.max(1,model.zone?dp(model.zoneStickSize)/2f:getHeight()/2f);
             nx=clamp((x-(model.zone?originX:hw))/hw,-1,1);ny=clamp((y-(model.zone?originY:hh))/hh,-1,1);
@@ -1263,6 +1278,7 @@ final class RemoteInputOverlay {
             for(int i=old.size()-1;i>=0;i--){int k=old.get(i);if(!next.contains(k)){up(k);active.remove(k);}}
             for(int k:next)if(active.add(k))down(k);
             updateAxes(len);
+            updateWheelDirections();
             invalidate();if(indicator!=null)indicator.invalidate();
         }
         void updateAxes(float len){
@@ -1279,7 +1295,7 @@ final class RemoteInputOverlay {
             reportAxes();
         }
         void stop(){
-            removeCallbacks(ticker);pointer=-1;nx=ny=rx=ry=rw=rhw=0;tapCandidate=false;
+            removeCallbacks(ticker);pointer=-1;nx=ny=rx=ry=rw=rhw=0;wheelDirection=hWheelDirection=0;tapCandidate=false;
             java.util.Arrays.fill(strength,0);
             ArrayList<Integer> old=new ArrayList<>(active);
             for(int i=old.size()-1;i>=0;i--)up(old.get(i));
@@ -1290,7 +1306,7 @@ final class RemoteInputOverlay {
             float[] v=new float[4];
             for(int k:actions){if(continuous(k))applyVector(v,k,1);else if(axisCode(k))addAxis(axes,k,1);else down(k);}
             normalizeAxes(axes);reportAxes();
-            game.sendOverlayMotion((int)(v[0]*model.speed*.08f),(int)(v[1]*model.speed*.08f),(int)(v[2]*120),(int)(v[3]*120));
+            game.sendOverlayMotion((int)(v[0]*model.speed*.08f),(int)(v[1]*model.speed*.08f),(int)(v[2]*WHEEL_DELTA),(int)(v[3]*WHEEL_DELTA));
             for(int i=actions.length-1;i>=0;i--)if(!continuous(actions[i])&&!axisCode(actions[i]))up(actions[i]);
             java.util.Arrays.fill(axes,0);reportAxes();
         }
