@@ -53,7 +53,9 @@ final class RemoteInputOverlay {
     private final ArrayList<View> controls = new ArrayList<>(), shortcuts = new ArrayList<>();
     private final ArrayList<Shortcut> shortcutModels = new ArrayList<>();
     private final Keyboard keyboard;
-    private final View eye;
+    private final View eye,editFrame;
+    private static final int EDIT_MODE_COLOR=0xffffa43b;
+    private static final String TEXT_RGB="globalTextRgb20",TEXT_ALPHA="globalTextAlpha20",TEXT_SIZE="globalTextSize20",TEXT_BOLD="globalTextBold20",GLOBAL_ROUNDING="globalRoundness20";
     private TextView editButton, keyboardButton;
     private boolean editing, hidden, keyboardOpen, caps, korean;
     private View editTarget;
@@ -98,6 +100,19 @@ final class RemoteInputOverlay {
         editButton=button("✥");
         editButton.setContentDescription("Edit button positions");
         addControl(editButton,"edit",40,36,.91f,0,()->setEditing(!editing),null,true);
+        editFrame=new View(game){
+            private final Paint framePaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas c){
+                float stroke=dp(3),inset=stroke/2;
+                framePaint.setStyle(Paint.Style.STROKE);framePaint.setStrokeWidth(stroke);
+                framePaint.setColor(EDIT_MODE_COLOR);
+                c.drawRect(inset,inset,getWidth()-inset,getHeight()-inset,framePaint);
+            }
+        };
+        editFrame.setClickable(false);editFrame.setFocusable(false);
+        editFrame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        editFrame.setVisibility(View.GONE);
+        layer.addView(editFrame,new FrameLayout.LayoutParams(-1,-1,Gravity.TOP|Gravity.LEFT));
         readShortcuts();loadShortcuts();
         layer.addOnLayoutChangeListener((v,l,t,right,b,ol,ot,or,ob)->{
             if(right-l!=or-ol || b-t!=ob-ot)restoreAll();
@@ -246,6 +261,17 @@ final class RemoteInputOverlay {
         save(v);
     }
     private int globalAlpha(){return Math.round(clamp(prefs.getFloat("shortcutAlpha",.85f),0,1)*255);}
+    private int globalTextRgb(){return prefs.getInt(TEXT_RGB,Color.WHITE)|0xff000000;}
+    private int globalTextAlpha(){return Math.max(0,Math.min(255,prefs.getInt(TEXT_ALPHA,255)));}
+    private int globalTextSize(){return Math.max(6,Math.min(48,prefs.getInt(TEXT_SIZE,12)));}
+    private boolean globalTextBold(){return prefs.getBoolean(TEXT_BOLD,false);}
+    private int globalTextColor(){return withAlpha(globalTextRgb(),globalTextAlpha());}
+    private float globalTextPixels(){return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,globalTextSize(),game.getResources().getDisplayMetrics());}
+    private android.graphics.Typeface globalTextTypeface(){return globalTextBold()?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT;}
+    private int globalRounding(){return Math.max(-1,Math.min(100,prefs.getInt(GLOBAL_ROUNDING,-1)));}
+    private void applyLabelStyle(Paint paint){
+        paint.setColor(globalTextColor());paint.setTypeface(globalTextTypeface());paint.setTextSize(globalTextPixels());
+    }
     private boolean defaultOverride(Position p){return p.id.equals("eye")||p.id.equals("settings");}
     private boolean customAlpha(Position p){return prefs.getBoolean("style4_"+p.id+"_override",defaultOverride(p));}
     private int buttonRgb(View v){
@@ -264,14 +290,16 @@ final class RemoteInputOverlay {
     }
     private float outlineWidth(View v){return dp(prefs.getInt(styleKey(v)+"outlineWidth",2));}
     private float radius(View v,float w,float h){
-        int value=prefs.getInt(styleKey(v)+"roundness",-1);
-        return value<0?Math.min(dp(5),Math.min(w,h)/2):Math.min(w,h)*value/200f;
+        String k=styleKey(v);
+        int global=globalRounding();
+        int value=global>=0&&!prefs.getBoolean(k+"roundnessOverride",false)?global:prefs.getInt(k+"roundness",-1);
+        return value<0?Math.min(dp(5),Math.min(w,h)/2):Math.min(w,h)*Math.min(100,value)/200f;
     }
     private void drawRectStyle(Canvas c,View v,float w,float h,boolean fill,boolean outline){
         Paint p=controlPaint;
         float radius=radius(v,w,h);
         if(fill){
-            p.setColor(withAlpha(v.isActivated()?0xff527cab:buttonRgb(v),buttonAlpha(v)));p.setStyle(Paint.Style.FILL);
+            p.setColor(v==editButton&&editing?EDIT_MODE_COLOR:withAlpha(v.isActivated()?0xff527cab:buttonRgb(v),buttonAlpha(v)));p.setStyle(Paint.Style.FILL);
             c.drawRoundRect(0,0,w,h,radius,radius,p);
         }
         if(outline&&outlineEnabled(v)){
@@ -292,7 +320,12 @@ final class RemoteInputOverlay {
                 @Override public void setColorFilter(ColorFilter cf){}
                 @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
             });
-            if(v instanceof TextView)((TextView)v).setTextColor(withAlpha(Color.WHITE,buttonAlpha(v)));
+            if(v instanceof TextView){
+                TextView label=(TextView)v;
+                label.setTextColor(v==editButton&&editing?0xff212121:globalTextColor());
+                label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP,globalTextSize());
+                label.setTypeface(globalTextTypeface());
+            }
         }
         v.invalidate();
     }
@@ -428,7 +461,11 @@ final class RemoteInputOverlay {
         heading(body,"Shape & outline");
         int savedRound=prefs.getInt(styleKey(v)+"roundness",-1);
         int defaultRound=Math.round(200f*dp(5)/Math.max(1,Math.min(v.getLayoutParams().width,v.getLayoutParams().height)));
+        CheckBox roundingOverride=new CheckBox(game);roundingOverride.setText("Override global rounding");
+        roundingOverride.setChecked(prefs.getBoolean(styleKey(v)+"roundnessOverride",false));body.addView(roundingOverride);
         SeekBar rounding=slider(body,"Corner radius %",100,savedRound<0?defaultRound:savedRound);
+        rounding.setEnabled(globalRounding()<0||roundingOverride.isChecked());
+        roundingOverride.setOnCheckedChangeListener((b,c)->rounding.setEnabled(globalRounding()<0||c));
         CheckBox border=new CheckBox(game);border.setText("Enable outline");border.setChecked(outlineEnabled(v));body.addView(border);
         int borderRgb=prefs.getInt(styleKey(v)+"outlineRgb",Color.WHITE);
         SeekBar or=slider(body,"Outline R",255,Color.red(borderRgb)),og=slider(body,"Outline G",255,Color.green(borderRgb)),ob=slider(body,"Outline B",255,Color.blue(borderRgb));
@@ -448,7 +485,7 @@ final class RemoteInputOverlay {
                 layoutEditor.apply(v);
                 prefs.edit().putInt("style4_"+p.id+"_rgb",Color.rgb(red.getProgress(),green.getProgress(),blue.getProgress()))
                     .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress())
-                    .putInt(styleKey(v)+"roundness",rounding.getProgress()).putBoolean(styleKey(v)+"outline",border.isChecked())
+                    .putInt(styleKey(v)+"roundness",rounding.getProgress()).putBoolean(styleKey(v)+"roundnessOverride",roundingOverride.isChecked()).putBoolean(styleKey(v)+"outline",border.isChecked())
                     .putInt(styleKey(v)+"outlineRgb",Color.rgb(or.getProgress(),og.getProgress(),ob.getProgress()))
                     .putBoolean(styleKey(v)+"outlineOverride",borderOverride.isChecked()).putInt(styleKey(v)+"outlineA",oa.getProgress())
                     .putInt(styleKey(v)+"outlineWidth",Math.max(1,ow.getProgress())).apply();applyStyle(v);
@@ -607,6 +644,8 @@ final class RemoteInputOverlay {
     }
     private void setEditing(boolean value) {
         release.run();editing=value;editButton.setText(editing?"✓":"✥");
+        editFrame.setVisibility(editing?View.VISIBLE:View.GONE);if(editing)editFrame.bringToFront();
+        applyStyle(editButton);
         for(View v:shortcuts)if(v instanceof Joystick)v.invalidate();
         if(editing)Toast.makeText(game,"Drag to move; pinch or drag lower-right to resize; tap to edit. Hold ✓ to edit it.",Toast.LENGTH_SHORT).show();
     }
@@ -621,6 +660,7 @@ final class RemoteInputOverlay {
         if(hidden){hidden=false;for(View v:controls)v.setVisibility(View.VISIBLE);eye.invalidate();}
         keyboardOpen=!keyboardOpen;keyboard.setVisibility(keyboardOpen?View.VISIBLE:View.GONE);
         if(keyboardOpen){keyboard.restore();keyboard.bringToFront();eye.bringToFront();keyboardButton.bringToFront();}
+        if(editing)editFrame.bringToFront();
     }
     private void toggleLocalLanguage(){korean=!korean;keyboard.invalidate();}
     private static boolean localAction(String s){return s.equalsIgnoreCase("Keyboard")||s.equals(LOCAL_LANGUAGE_ACTION);}
@@ -783,6 +823,7 @@ final class RemoteInputOverlay {
         for(View v:controls)if(!(v instanceof Joystick)||!((Joystick)v).model.zone||((Joystick)v).model.front)v.bringToFront();
         if(keyboardOpen)keyboard.bringToFront();
         eye.bringToFront();keyboardButton.bringToFront();
+        if(editing)editFrame.bringToFront();
     }
     private boolean duplicateControl(Shortcut source,View view){
         if(shortcutModels.size()>=500){Toast.makeText(game,"Maximum 500 controls",Toast.LENGTH_SHORT).show();return false;}
@@ -893,6 +934,7 @@ final class RemoteInputOverlay {
     private boolean templatePref(String k){
         return k.equals("shortcutModels5")||k.equals("shortcuts")||k.equals("shortcutSize")||k.equals("shortcutAlpha")||
             k.equals("globalOutlineAlpha9")||k.equals("volumeMouse")||k.equals("koreanWinSpace")||
+            k.equals(TEXT_RGB)||k.equals(TEXT_ALPHA)||k.equals(TEXT_SIZE)||k.equals(TEXT_BOLD)||k.equals(GLOBAL_ROUNDING)||
             k.startsWith("pos2_")||k.startsWith("size3_")||k.startsWith("style4_")||k.startsWith("kb2_")||k.startsWith("kb4_")||k.startsWith("kb13_")||k.startsWith("anchor11_");
     }
     private JSONObject snapshot(String id,String name){
@@ -1070,7 +1112,7 @@ final class RemoteInputOverlay {
             String k=it.next();if(!templatePref(k))throw new JSONException("Unknown setting");
             Object v=set.get(k);
             boolean string=k.equals("shortcutModels5")||k.equals("shortcuts");
-            boolean bool=k.equals("volumeMouse")||k.equals("koreanWinSpace")||k.startsWith("kb13_toggle_")||k.startsWith("kb13_drag_")||k.equals(KEY_PREVIEW_ENABLED)||k.endsWith("_override")||k.endsWith("_outline")||k.endsWith("_outlineOverride");
+            boolean bool=k.equals("volumeMouse")||k.equals("koreanWinSpace")||k.startsWith("kb13_toggle_")||k.startsWith("kb13_drag_")||k.equals(KEY_PREVIEW_ENABLED)||k.equals(TEXT_BOLD)||k.endsWith("_override")||k.endsWith("_outline")||k.endsWith("_outlineOverride")||k.endsWith("_roundnessOverride");
             if(string?!(v instanceof String):bool?!(v instanceof Boolean):!(v instanceof Number))throw new JSONException("Invalid setting type: "+k);
             if(k.startsWith("size3_")&&((Number)v).intValue()<=0)throw new JSONException("Invalid size");
             if(k.startsWith("anchor11_")){double n=((Number)v).doubleValue();if(!Double.isFinite(n)||Math.abs(n)>100000||(k.endsWith("_point")&&(n<0||n>7||n!=Math.rint(n)))||((k.endsWith("_w")||k.endsWith("_h"))&&n<=0))throw new JSONException("Invalid anchor setting");}
@@ -1123,7 +1165,7 @@ final class RemoteInputOverlay {
     private void menu() {
         release.run();
         String[] options={"Templates: "+templateName(activeTemplate),"Add Button","Add Joystick","Add Joystick Zone",
-            "Global Opacity","Keyboard Settings","Volume Button Mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
+            "Global Button Settings","Global Text Settings","Keyboard Settings","Volume Button Mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
             "Language Switch: "+(prefs.getBoolean("koreanWinSpace",false)?"Win+Space":"Right Alt"),"Keyboard Language (local): "+(korean?"Korean":"English")};
         LinearLayout body=column();
         AlertDialog dialog=new AlertDialog.Builder(game).setTitle("Remote Input Settings").setView(scroll(body)).setNegativeButton("Close",null).create();
@@ -1131,7 +1173,7 @@ final class RemoteInputOverlay {
             if(i==0)heading(body,"Templates");
             else if(i==1)heading(body,"Add controls");
             else if(i==4)heading(body,"Appearance & keyboard");
-            else if(i==6)heading(body,"Input settings");
+            else if(i==7)heading(body,"Input settings");
             final int selected=i;
             TextView row=new TextView(game);row.setText(options[i]);row.setTextSize(16);
             row.setGravity(Gravity.CENTER_VERTICAL);row.setMinHeight(dp(48));
@@ -1153,16 +1195,39 @@ final class RemoteInputOverlay {
                     LinearLayout body=column();
                     SeekBar alpha=slider(body,"Button opacity",255,globalAlpha());
                     SeekBar outlineAlpha=slider(body,"Outline opacity",255,globalOutlineAlpha());
-                    new AlertDialog.Builder(game).setTitle("Global Opacity").setView(body).setPositiveButton("Save",(a,b)->{
-                        prefs.edit().putFloat("shortcutAlpha",alpha.getProgress()/255f).putInt("globalOutlineAlpha9",outlineAlpha.getProgress()).apply();
+                    heading(body,"Shape");
+                    CheckBox useGlobal=new CheckBox(game);useGlobal.setText("Use global rounding");useGlobal.setChecked(globalRounding()>=0);body.addView(useGlobal);
+                    SeekBar rounding=slider(body,"Corner radius %",100,globalRounding()<0?25:globalRounding());
+                    rounding.setEnabled(useGlobal.isChecked());useGlobal.setOnCheckedChangeListener((box,on)->rounding.setEnabled(on));
+                    new AlertDialog.Builder(game).setTitle("Global Button Settings").setView(scroll(body)).setPositiveButton("Save",(a,b)->{
+                        prefs.edit().putFloat("shortcutAlpha",alpha.getProgress()/255f).putInt("globalOutlineAlpha9",outlineAlpha.getProgress())
+                            .putInt(GLOBAL_ROUNDING,useGlobal.isChecked()?rounding.getProgress():-1).apply();
                         applyAllStyles();
                     }).setNegativeButton("Cancel",null).show();break;
                 }
-                case 5:keyboardSettingsDialog();break;
-                case 6:prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();break;
-                case 7:prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();break;
-                case 8:toggleLocalLanguage();break;
+                case 5:globalTextDialog();break;
+                case 6:keyboardSettingsDialog();break;
+                case 7:prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();break;
+                case 8:prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();break;
+                case 9:toggleLocalLanguage();break;
             }
+    }
+
+    private void globalTextDialog(){
+        LinearLayout body=column();
+        heading(body,"Label color & opacity");
+        int rgb=globalTextRgb();
+        SeekBar r=slider(body,"Red",255,Color.red(rgb)),g=slider(body,"Green",255,Color.green(rgb)),b=slider(body,"Blue",255,Color.blue(rgb));
+        SeekBar a=slider(body,"Opacity",255,globalTextAlpha());
+        heading(body,"Typography");
+        SeekBar size=slider(body,"Size (sp)",48,globalTextSize());
+        CheckBox bold=new CheckBox(game);bold.setText("Bold");bold.setChecked(globalTextBold());body.addView(bold);
+        TextView hint=new TextView(game);hint.setText("Applies to control labels independently of button opacity. Keyboard keys retain their own appearance settings.");hint.setTextSize(12);body.addView(hint);
+        new AlertDialog.Builder(game).setTitle("Global Text Settings").setView(scroll(body)).setPositiveButton("Save",(d,i)->{
+            prefs.edit().putInt(TEXT_RGB,Color.rgb(r.getProgress(),g.getProgress(),b.getProgress())).putInt(TEXT_ALPHA,a.getProgress())
+                .putInt(TEXT_SIZE,Math.max(6,size.getProgress())).putBoolean(TEXT_BOLD,bold.isChecked()).apply();
+            applyAllStyles();
+        }).setNegativeButton("Cancel",null).show();
     }
 
     private static final int WHEEL_DELTA=120;
@@ -1468,7 +1533,7 @@ final class RemoteInputOverlay {
                     float w=getWidth(),h=getHeight();paint.setStyle(Paint.Style.FILL);paint.setColor(buttonRgb(this));paint.setAlpha(75);
                     c.drawRect(0,0,w,h,paint);paint.setColor(0xffb0c5dc);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(2));
                     c.drawRect(dp(1),dp(1),w-dp(1),h-dp(1),paint);paint.setStyle(Paint.Style.FILL);
-                    paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(dp(14),Math.min(w,h)*.2f));
+                    paint.setTextAlign(Paint.Align.CENTER);applyLabelStyle(paint);
                     c.drawText(model.caption(),w/2,h/2-(paint.ascent()+paint.descent())/2,paint);
                 }
                 if(outlineEnabled(this))drawRectStyle(c,this,getWidth(),getHeight(),false,true);
@@ -1509,7 +1574,7 @@ final class RemoteInputOverlay {
                 float[][] rects={{left,0,right,top},{0,top,left,bottom},{left,bottom,right,h},{right,top,w,bottom}};
                 for(int i=0;i<4;i++)if(strength[i]>0){float[] r=rects[i];paint.setColor(0xff7898bb);
                     c.drawRoundRect(r[0]+1,r[1]+1,r[2]-1,r[3]-1,corner,corner,paint);}
-                paint.setColor(0xffa9b7c6);paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(w,h)*.19f);
+                paint.setColor(0xffa9b7c6);paint.setTypeface(android.graphics.Typeface.DEFAULT);paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(w,h)*.19f);
                 String[] arrows={"↑","←","↓","→"};
                 for(int i=0;i<4;i++){float[] r=rects[i];c.drawText(arrows[i],(r[0]+r[2])/2,(r[1]+r[3])/2-(paint.ascent()+paint.descent())/2,paint);}
                 c.restoreToCount(layerSave);
@@ -1521,7 +1586,7 @@ final class RemoteInputOverlay {
                 paint.setStyle(Paint.Style.FILL);
             }
             if(model.centerEnabled){paint.setColor(withAlpha(0xffd7e0e8,alpha));c.drawCircle(cx,cy,Math.min(w,h)*.035f,paint);}
-            if(!model.label.isEmpty()){paint.setColor(withAlpha(Color.WHITE,alpha));paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(Math.min(dp(14),Math.min(w,h)*.13f));c.drawText(model.label,cx,cy-(paint.ascent()+paint.descent())/2,paint);}
+            if(!model.label.isEmpty()){applyLabelStyle(paint);paint.setTextAlign(Paint.Align.CENTER);c.drawText(model.label,cx,cy-(paint.ascent()+paint.descent())/2,paint);}
         }
     }
     private final class KeyboardColorEditor {
