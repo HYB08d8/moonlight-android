@@ -57,6 +57,10 @@ final class RemoteInputOverlay {
     private static final int EDIT_MODE_COLOR=0xffffa43b;
     private static final String TEXT_RGB="globalTextRgb20",TEXT_ALPHA="globalTextAlpha20",TEXT_SIZE="globalTextSize20",TEXT_BOLD="globalTextBold20",GLOBAL_ROUNDING="globalRoundness20";
     private static final String TEXT_IGNORE_ALPHA="globalTextIgnoreButtonAlpha21";
+    private static final String GLOBAL_RGB="globalButtonRgb22",GLOBAL_USE_RGB="globalUseButtonRgb22",
+        GLOBAL_USE_OUTLINE="globalUseOutline22",GLOBAL_OUTLINE_ENABLED="globalOutlineEnabled22",
+        GLOBAL_OUTLINE_RGB="globalOutlineRgb22",GLOBAL_OUTLINE_WIDTH="globalOutlineWidth22",
+        SNAP_UNIT="globalSnapDp22";
     private static final String KB_TEXT="kb13_text",KB_TEXT_IGNORE_ALPHA="kb13_textIgnoreKeyAlpha",KB_TEXT_AUTO="kb13_textAutoColor",KB_TEXT_BOLD="kb13_textBold",KB_TEXT_SIZE="kb13_textSize";
     private static final String KB_FRAME="kb13_frame",KB_KEY_OUTLINE="kb13_keyOutline";
     private TextView editButton, keyboardButton;
@@ -240,8 +244,8 @@ final class RemoteInputOverlay {
         Position p=(Position)v.getTag();String k=anchorKey(p);
         int w=v.getLayoutParams().width,h=v.getLayoutParams().height,a=anchorOf(v);
         prefs.edit().putInt(k+"point",a)
-            .putFloat(k+"x",(v.getX()-anchorBaseX(a,w))/density())
-            .putFloat(k+"y",(v.getY()-anchorBaseY(a,h))/density())
+            .putFloat(k+"x",storedDp(v.getX()-anchorBaseX(a,w)))
+            .putFloat(k+"y",storedDp(v.getY()-anchorBaseY(a,h)))
             .putFloat("pos2_"+p.id+"x",v.getX()/Math.max(1,layer.getWidth()-w))
             .putFloat("pos2_"+p.id+"y",v.getY()/Math.max(1,layer.getHeight()-h)).apply();
     }
@@ -249,18 +253,49 @@ final class RemoteInputOverlay {
         if(layer.getWidth()==0||layer.getHeight()==0)return;
         restore(eye);for(View v:controls)restore(v);keyboard.restore();
     }
+    private int snapUnit(){return Math.max(0,Math.min(100,prefs.getInt(SNAP_UNIT,0)));}
+    private float snapDp(float value){
+        int step=snapUnit();
+        return step==0?value:(float)(Math.copySign(Math.floor(Math.abs(value)/step+.5),value)*step);
+    }
+    // Use anchor-relative dp coordinates. Screen-edge clamping takes priority over the grid.
+    private float snapPosition(float value,float base,float maximum){
+        if(snapUnit()>0)value=base+snapDp((value-base)/density())*density();
+        return clamp(value,0,maximum);
+    }
+    private int snappedDimension(float value,int maximum){
+        int minimum=Math.min(dp(20),maximum);
+        if(snapUnit()>0){
+            float step=snapUnit()*density();
+            float first=(float)Math.ceil(minimum/step),last=(float)Math.floor(maximum/step);
+            if(first<=last)value=clamp(Math.round(value/step),first,last)*step;
+            else value=snapDp(value/density())*density();
+        }
+        return Math.round(clamp(value,minimum,maximum));
+    }
+    private float storedDp(float pixels){
+        float raw=pixels/density(),snapped=snapDp(raw);
+        return snapUnit()>0&&Math.abs(pixels-snapped*density())<=.51f?snapped:raw;
+    }
     private void move(View v,float x,float y) {
-        v.setX(clamp(x,0,layer.getWidth()-v.getLayoutParams().width));
-        v.setY(clamp(y,0,layer.getHeight()-v.getLayoutParams().height));
+        int w=v.getLayoutParams().width,h=v.getLayoutParams().height;
+        if(v.getTag() instanceof Position){
+            int a=anchorOf(v);
+            v.setX(snapPosition(x,anchorBaseX(a,w),layer.getWidth()-w));
+            v.setY(snapPosition(y,anchorBaseY(a,h),layer.getHeight()-h));
+        }else{
+            // The separately configured floating keyboard is not a button.
+            v.setX(clamp(x,0,layer.getWidth()-w));v.setY(clamp(y,0,layer.getHeight()-h));
+        }
     }
     private void resizeControl(View v,float w,float h) {
-        int iw=Math.round(clamp(w,Math.min(dp(20),layer.getWidth()),layer.getWidth()));
-        int ih=Math.round(clamp(h,Math.min(dp(20),layer.getHeight()),layer.getHeight()));
+        int iw=snappedDimension(w,layer.getWidth());
+        int ih=snappedDimension(h,layer.getHeight());
         v.getLayoutParams().width=iw;v.getLayoutParams().height=ih;v.requestLayout();
         move(v,v.getX(),v.getY());
         Position p=(Position)v.getTag();
         prefs.edit().putInt("size3_"+p.id+"w",iw).putInt("size3_"+p.id+"h",ih)
-            .putFloat(anchorKey(p)+"w",iw/density()).putFloat(anchorKey(p)+"h",ih/density()).apply();
+            .putFloat(anchorKey(p)+"w",storedDp(iw)).putFloat(anchorKey(p)+"h",storedDp(ih)).apply();
         save(v);
     }
     private int globalAlpha(){return Math.round(clamp(prefs.getFloat("shortcutAlpha",.85f),0,1)*255);}
@@ -279,21 +314,32 @@ final class RemoteInputOverlay {
     }
     private boolean defaultOverride(Position p){return p.id.equals("eye")||p.id.equals("settings");}
     private boolean customAlpha(Position p){return prefs.getBoolean("style4_"+p.id+"_override",defaultOverride(p));}
-    private int buttonRgb(View v){
+    private boolean useGlobalRgb(){return prefs.getBoolean(GLOBAL_USE_RGB,false);}
+    private int globalButtonRgb(){return prefs.getInt(GLOBAL_RGB,0xff2c3440)|0xff000000;}
+    private int localButtonRgb(View v){
         Position p=(Position)v.getTag();
         if(p==null)return 0xff222c37;
         return prefs.getInt("style4_"+p.id+"_rgb",p.id.equals("eye")?0xff222c37:0xff2c3440)|0xff000000;
     }
+    private int buttonRgb(View v){
+        return useGlobalRgb()&&!prefs.getBoolean(styleKey(v)+"rgbOverride",false)?globalButtonRgb():localButtonRgb(v);
+    }
     private int globalOutlineAlpha(){return prefs.getInt("globalOutlineAlpha9",255);}
+    private boolean useGlobalOutline(){return prefs.getBoolean(GLOBAL_USE_OUTLINE,false);}
+    private boolean globalOutlineEnabled(){return prefs.getBoolean(GLOBAL_OUTLINE_ENABLED,false);}
+    private int globalOutlineRgb(){return prefs.getInt(GLOBAL_OUTLINE_RGB,Color.WHITE)|0xff000000;}
+    private int globalOutlineWidth(){return Math.max(1,Math.min(12,prefs.getInt(GLOBAL_OUTLINE_WIDTH,2)));}
+    private boolean inheritsOutline(View v){return useGlobalOutline()&&!prefs.getBoolean(styleKey(v)+"outlineStyleOverride",false);}
     private int buttonAlpha(View v){Position p=(Position)v.getTag();return customAlpha(p)?prefs.getInt("style4_"+p.id+"_a",255):globalAlpha();}
     private int withAlpha(int color,int a){return (color&0x00ffffff)|(Math.max(0,Math.min(255,a))<<24);}
     private String styleKey(View v){return "style4_"+((Position)v.getTag()).id+"_";}
-    private boolean outlineEnabled(View v){return prefs.getBoolean(styleKey(v)+"outline",false);}
+    private boolean outlineEnabled(View v){return inheritsOutline(v)?globalOutlineEnabled():prefs.getBoolean(styleKey(v)+"outline",false);}
     private int outlineColor(View v){
         String k=styleKey(v);
-        return withAlpha(prefs.getInt(k+"outlineRgb",Color.WHITE),prefs.getBoolean(k+"outlineOverride",false)?prefs.getInt(k+"outlineA",255):globalOutlineAlpha());
+        int rgb=inheritsOutline(v)?globalOutlineRgb():prefs.getInt(k+"outlineRgb",Color.WHITE);
+        return withAlpha(rgb,prefs.getBoolean(k+"outlineOverride",false)?prefs.getInt(k+"outlineA",255):globalOutlineAlpha());
     }
-    private float outlineWidth(View v){return dp(prefs.getInt(styleKey(v)+"outlineWidth",2));}
+    private float outlineWidth(View v){return dp(inheritsOutline(v)?globalOutlineWidth():Math.max(1,Math.min(12,prefs.getInt(styleKey(v)+"outlineWidth",2))));}
     private float radius(View v,float w,float h){
         String k=styleKey(v);
         int global=globalRounding();
@@ -395,7 +441,7 @@ final class RemoteInputOverlay {
                 }
                 body.addView(line);
             }
-            TextView note=new TextView(game);note.setText("Offsets are in dp from the selected anchor. +X = right, +Y = down.");note.setTextSize(12);body.addView(note);
+            TextView note=new TextView(game);note.setText("Offsets are in dp from the selected anchor. +X = right, +Y = down."+(snapUnit()>0?" Snap: "+snapUnit()+" dp.":""));note.setTextSize(12);body.addView(note);
             width=slider(body,"Width (dp)",Math.max(1,(int)(layer.getWidth()/density())),Math.round(v.getLayoutParams().width/density()));
             height=slider(body,"Height (dp)",Math.max(1,(int)(layer.getHeight()/density())),Math.round(v.getLayoutParams().height/density()));
             offsetX=offsetField(body,"Offset X (dp)",(v.getX()-anchorBaseX(selected,v.getLayoutParams().width))/density());
@@ -410,8 +456,8 @@ final class RemoteInputOverlay {
         }
         String formatOffset(float v){return String.format(java.util.Locale.ROOT,"%.1f",v);}
         float value(EditText f){float n=Float.parseFloat(f.getText().toString().trim());if(Float.isNaN(n)||Float.isInfinite(n)||Math.abs(n)>100000)throw new NumberFormatException();return n;}
-        int w(){return Math.round(clamp(dp(Math.max(1,width.getProgress())),Math.min(dp(20),layer.getWidth()),layer.getWidth()));}
-        int h(){return Math.round(clamp(dp(Math.max(1,height.getProgress())),Math.min(dp(20),layer.getHeight()),layer.getHeight()));}
+        int w(){return snappedDimension(dp(Math.max(1,width.getProgress())),layer.getWidth());}
+        int h(){return snappedDimension(dp(Math.max(1,height.getProgress())),layer.getHeight());}
         void refresh(){for(int i=0;i<8;i++){buttons[i].setSelected(i==selected);buttons[i].setAlpha(i==selected?1f:.65f);buttons[i].setText((i==selected?"✓ ":"")+ANCHOR_ICONS[i]+" "+ANCHOR_NAMES[i]);}}
         void select(int a){
             if(a==selected)return;
@@ -430,12 +476,14 @@ final class RemoteInputOverlay {
         }
         void apply(View v){
             Position p=(Position)v.getTag();String k=anchorKey(p);
-            float x=value(offsetX),y=value(offsetY);
+            float x=snapDp(value(offsetX)),y=snapDp(value(offsetY));
             int w=w(),h=h();
             v.getLayoutParams().width=w;v.getLayoutParams().height=h;v.requestLayout();
-            move(v,anchorBaseX(selected,w)+x*density(),anchorBaseY(selected,h)+y*density());
+            // Do not use the old anchor when applying a newly selected anchor.
+            v.setX(clamp(anchorBaseX(selected,w)+x*density(),0,layer.getWidth()-w));
+            v.setY(clamp(anchorBaseY(selected,h)+y*density(),0,layer.getHeight()-h));
             prefs.edit().putInt(k+"point",selected).putFloat(k+"x",x).putFloat(k+"y",y)
-                .putFloat(k+"w",w/density()).putFloat(k+"h",h/density())
+                .putFloat(k+"w",storedDp(w)).putFloat(k+"h",storedDp(h))
                 .putInt("size3_"+p.id+"w",w).putInt("size3_"+p.id+"h",h)
                 .putFloat("pos2_"+p.id+"x",v.getX()/Math.max(1,layer.getWidth()-w))
                 .putFloat("pos2_"+p.id+"y",v.getY()/Math.max(1,layer.getHeight()-h)).apply();
@@ -458,8 +506,11 @@ final class RemoteInputOverlay {
         }
         AnchorEditor layoutEditor=new AnchorEditor(body,v);
         heading(body,"Button color & alpha (0–255)");
-        int rgb=buttonRgb(v);
+        int rgb=localButtonRgb(v);
+        CheckBox rgbOverride=keyboardOption(body,"Override global button color",styleKey(v)+"rgbOverride",false);
         SeekBar red=slider(body,"R",255,Color.red(rgb)),green=slider(body,"G",255,Color.green(rgb)),blue=slider(body,"B",255,Color.blue(rgb));
+        Runnable enableRgb=()->{boolean on=!useGlobalRgb()||rgbOverride.isChecked();red.setEnabled(on);green.setEnabled(on);blue.setEnabled(on);};
+        rgbOverride.setOnCheckedChangeListener((box,on)->enableRgb.run());enableRgb.run();
         CheckBox override=new CheckBox(game);override.setText("Override global button alpha");override.setChecked(customAlpha(p));body.addView(override);
         SeekBar alpha=slider(body,"A",255,prefs.getInt("style4_"+p.id+"_a",255));
         alpha.setEnabled(override.isChecked());override.setOnCheckedChangeListener((box,checked)->alpha.setEnabled(checked));
@@ -471,13 +522,20 @@ final class RemoteInputOverlay {
         SeekBar rounding=slider(body,"Corner radius %",100,savedRound<0?defaultRound:savedRound);
         rounding.setEnabled(globalRounding()<0||roundingOverride.isChecked());
         roundingOverride.setOnCheckedChangeListener((b,c)->rounding.setEnabled(globalRounding()<0||c));
-        CheckBox border=new CheckBox(game);border.setText("Enable outline");border.setChecked(outlineEnabled(v));body.addView(border);
+        CheckBox outlineStyleOverride=keyboardOption(body,"Override global outline style",styleKey(v)+"outlineStyleOverride",false);
+        CheckBox border=new CheckBox(game);border.setText("Enable outline");border.setChecked(prefs.getBoolean(styleKey(v)+"outline",false));body.addView(border);
         int borderRgb=prefs.getInt(styleKey(v)+"outlineRgb",Color.WHITE);
         SeekBar or=slider(body,"Outline R",255,Color.red(borderRgb)),og=slider(body,"Outline G",255,Color.green(borderRgb)),ob=slider(body,"Outline B",255,Color.blue(borderRgb));
         CheckBox borderOverride=new CheckBox(game);borderOverride.setText("Override global outline alpha");borderOverride.setChecked(prefs.getBoolean(styleKey(v)+"outlineOverride",false));body.addView(borderOverride);
         SeekBar oa=slider(body,"Outline A",255,prefs.getInt(styleKey(v)+"outlineA",255));
         SeekBar ow=slider(body,"Outline width (dp)",12,prefs.getInt(styleKey(v)+"outlineWidth",2));
-        Runnable enableBorder=()->{boolean on=border.isChecked();or.setEnabled(on);og.setEnabled(on);ob.setEnabled(on);ow.setEnabled(on);borderOverride.setEnabled(on);oa.setEnabled(on&&borderOverride.isChecked());};
+        Runnable enableBorder=()->{
+            boolean local=!useGlobalOutline()||outlineStyleOverride.isChecked();
+            boolean on=local?border.isChecked():globalOutlineEnabled();
+            border.setEnabled(local);or.setEnabled(local&&on);og.setEnabled(local&&on);ob.setEnabled(local&&on);ow.setEnabled(local&&on);
+            borderOverride.setEnabled(on);oa.setEnabled(on&&borderOverride.isChecked());
+        };
+        outlineStyleOverride.setOnCheckedChangeListener((b,c)->enableBorder.run());
         border.setOnCheckedChangeListener((b,c)->enableBorder.run());borderOverride.setOnCheckedChangeListener((b,c)->enableBorder.run());enableBorder.run();
         AlertDialog.Builder builder=new AlertDialog.Builder(game).setTitle(model!=null?model.caption():v instanceof TextView?((TextView)v).getText():"Visibility button").setView(scroll(body))
             .setPositiveButton("Save",null).setNegativeButton("Cancel",null);
@@ -489,6 +547,7 @@ final class RemoteInputOverlay {
                 if(joy!=null&&!joy.commit(model))return false;
                 layoutEditor.apply(v);
                 prefs.edit().putInt("style4_"+p.id+"_rgb",Color.rgb(red.getProgress(),green.getProgress(),blue.getProgress()))
+                    .putBoolean(styleKey(v)+"rgbOverride",rgbOverride.isChecked()).putBoolean(styleKey(v)+"outlineStyleOverride",outlineStyleOverride.isChecked())
                     .putBoolean("style4_"+p.id+"_override",override.isChecked()).putInt("style4_"+p.id+"_a",alpha.getProgress())
                     .putInt(styleKey(v)+"roundness",rounding.getProgress()).putBoolean(styleKey(v)+"roundnessOverride",roundingOverride.isChecked()).putBoolean(styleKey(v)+"outline",border.isChecked())
                     .putInt(styleKey(v)+"outlineRgb",Color.rgb(or.getProgress(),og.getProgress(),ob.getProgress()))
@@ -555,7 +614,7 @@ final class RemoteInputOverlay {
         float h=clamp(editH*sy,Math.min(dp(20),layer.getHeight()),layer.getHeight());
         float cx=editOX+editW/2+(x1+x2)/2-pinchCX;
         float cy=editOY+editH/2+(y1+y2)/2-pinchCY;
-        resizeControl(editTarget,w,h);move(editTarget,cx-w/2,cy-h/2);save(editTarget);
+        resizeControl(editTarget,w,h);move(editTarget,cx-editTarget.getLayoutParams().width/2f,cy-editTarget.getLayoutParams().height/2f);save(editTarget);
     }
     boolean handleEditTouch(MotionEvent e){
         int action=e.getActionMasked(),i=e.getActionIndex();
@@ -849,10 +908,11 @@ final class RemoteInputOverlay {
         }
         int w=view.getLayoutParams().width,h=view.getLayoutParams().height,a=anchorOf(view);
         float maxX=Math.max(0,layer.getWidth()-w),maxY=Math.max(0,layer.getHeight()-h);
-        float x=clamp(view.getX()+(view.getX()+dp(14)<=maxX?dp(14):-dp(14)),0,maxX);
-        float y=clamp(view.getY()+(view.getY()+dp(14)<=maxY?dp(14):-dp(14)),0,maxY);
+        float shift=dp(Math.max(14,snapUnit()));
+        float x=snapPosition(view.getX()+(view.getX()+shift<=maxX?shift:-shift),anchorBaseX(a,w),maxX);
+        float y=snapPosition(view.getY()+(view.getY()+shift<=maxY?shift:-shift),anchorBaseY(a,h),maxY);
         String k="anchor11_"+id+"_";
-        ed.putInt(k+"point",a).putFloat(k+"x",(x-anchorBaseX(a,w))/density()).putFloat(k+"y",(y-anchorBaseY(a,h))/density())
+        ed.putInt(k+"point",a).putFloat(k+"x",storedDp(x-anchorBaseX(a,w))).putFloat(k+"y",storedDp(y-anchorBaseY(a,h)))
           .putFloat(k+"w",w/density()).putFloat(k+"h",h/density()).putInt("size3_"+id+"w",w).putInt("size3_"+id+"h",h)
           .putFloat("pos2_"+id+"x",x/Math.max(1,maxX)).putFloat("pos2_"+id+"y",y/Math.max(1,maxY)).apply();
         shortcutModels.add(copy);saveShortcuts();loadShortcuts();return true;
@@ -940,6 +1000,7 @@ final class RemoteInputOverlay {
         return k.equals("shortcutModels5")||k.equals("shortcuts")||k.equals("shortcutSize")||k.equals("shortcutAlpha")||
             k.equals("globalOutlineAlpha9")||k.equals("volumeMouse")||k.equals("koreanWinSpace")||
             k.equals(TEXT_RGB)||k.equals(TEXT_ALPHA)||k.equals(TEXT_SIZE)||k.equals(TEXT_BOLD)||k.equals(GLOBAL_ROUNDING)||k.equals(TEXT_IGNORE_ALPHA)||
+            k.equals(GLOBAL_RGB)||k.equals(GLOBAL_USE_RGB)||k.equals(GLOBAL_USE_OUTLINE)||k.equals(GLOBAL_OUTLINE_ENABLED)||k.equals(GLOBAL_OUTLINE_RGB)||k.equals(GLOBAL_OUTLINE_WIDTH)||k.equals(SNAP_UNIT)||
             k.startsWith("pos2_")||k.startsWith("size3_")||k.startsWith("style4_")||k.startsWith("kb2_")||k.startsWith("kb4_")||k.startsWith("kb13_")||k.startsWith("anchor11_");
     }
     private JSONObject snapshot(String id,String name){
@@ -1117,7 +1178,7 @@ final class RemoteInputOverlay {
             String k=it.next();if(!templatePref(k))throw new JSONException("Unknown setting");
             Object v=set.get(k);
             boolean string=k.equals("shortcutModels5")||k.equals("shortcuts");
-            boolean bool=k.equals("volumeMouse")||k.equals("koreanWinSpace")||k.startsWith("kb13_toggle_")||k.startsWith("kb13_drag_")||k.equals(KEY_PREVIEW_ENABLED)||k.equals(TEXT_BOLD)||k.equals(TEXT_IGNORE_ALPHA)||k.equals(KB_TEXT_IGNORE_ALPHA)||k.equals(KB_TEXT_AUTO)||k.equals(KB_TEXT_BOLD)||k.equals(KB_FRAME+"_enabled")||k.equals(KB_KEY_OUTLINE+"_enabled")||k.endsWith("_override")||k.endsWith("_outline")||k.endsWith("_outlineOverride")||k.endsWith("_roundnessOverride");
+            boolean bool=k.equals("volumeMouse")||k.equals("koreanWinSpace")||k.startsWith("kb13_toggle_")||k.startsWith("kb13_drag_")||k.equals(KEY_PREVIEW_ENABLED)||k.equals(TEXT_BOLD)||k.equals(TEXT_IGNORE_ALPHA)||k.equals(KB_TEXT_IGNORE_ALPHA)||k.equals(KB_TEXT_AUTO)||k.equals(KB_TEXT_BOLD)||k.equals(KB_FRAME+"_enabled")||k.equals(KB_KEY_OUTLINE+"_enabled")||k.endsWith("_override")||k.endsWith("_outline")||k.endsWith("_outlineOverride")||k.endsWith("_roundnessOverride")||k.endsWith("_rgbOverride")||k.endsWith("_outlineStyleOverride")||k.equals(GLOBAL_USE_RGB)||k.equals(GLOBAL_USE_OUTLINE)||k.equals(GLOBAL_OUTLINE_ENABLED);
             if(string?!(v instanceof String):bool?!(v instanceof Boolean):!(v instanceof Number))throw new JSONException("Invalid setting type: "+k);
             if(k.startsWith("size3_")&&((Number)v).intValue()<=0)throw new JSONException("Invalid size");
             if(k.startsWith("anchor11_")){double n=((Number)v).doubleValue();if(!Double.isFinite(n)||Math.abs(n)>100000||(k.endsWith("_point")&&(n<0||n>7||n!=Math.rint(n)))||((k.endsWith("_w")||k.endsWith("_h"))&&n<=0))throw new JSONException("Invalid anchor setting");}
@@ -1196,26 +1257,55 @@ final class RemoteInputOverlay {
                 case 1:addShortcut();break;
                 case 2:addJoystick(false);break;
                 case 3:addJoystick(true);break;
-                case 4:{
-                    LinearLayout body=column();
-                    SeekBar alpha=slider(body,"Button opacity",255,globalAlpha());
-                    SeekBar outlineAlpha=slider(body,"Outline opacity",255,globalOutlineAlpha());
-                    heading(body,"Shape");
-                    CheckBox useGlobal=new CheckBox(game);useGlobal.setText("Use global rounding");useGlobal.setChecked(globalRounding()>=0);body.addView(useGlobal);
-                    SeekBar rounding=slider(body,"Corner radius %",100,globalRounding()<0?25:globalRounding());
-                    rounding.setEnabled(useGlobal.isChecked());useGlobal.setOnCheckedChangeListener((box,on)->rounding.setEnabled(on));
-                    new AlertDialog.Builder(game).setTitle("Global Button Settings").setView(scroll(body)).setPositiveButton("Save",(a,b)->{
-                        prefs.edit().putFloat("shortcutAlpha",alpha.getProgress()/255f).putInt("globalOutlineAlpha9",outlineAlpha.getProgress())
-                            .putInt(GLOBAL_ROUNDING,useGlobal.isChecked()?rounding.getProgress():-1).apply();
-                        applyAllStyles();
-                    }).setNegativeButton("Cancel",null).show();break;
-                }
+                case 4:globalButtonDialog();break;
                 case 5:globalTextDialog();break;
                 case 6:keyboardSettingsDialog();break;
                 case 7:prefs.edit().putBoolean("volumeMouse",!prefs.getBoolean("volumeMouse",true)).apply();break;
                 case 8:prefs.edit().putBoolean("koreanWinSpace",!prefs.getBoolean("koreanWinSpace",false)).apply();break;
                 case 9:toggleLocalLanguage();break;
             }
+    }
+
+    private void globalButtonDialog(){
+        LinearLayout body=column();
+        heading(body,"Button fill");
+        CheckBox useRgb=keyboardOption(body,"Use global button color",GLOBAL_USE_RGB,false);
+        int rgb=globalButtonRgb();
+        SeekBar r=slider(body,"Red",255,Color.red(rgb)),g=slider(body,"Green",255,Color.green(rgb)),b=slider(body,"Blue",255,Color.blue(rgb));
+        Runnable updateRgb=()->{boolean on=useRgb.isChecked();r.setEnabled(on);g.setEnabled(on);b.setEnabled(on);};
+        useRgb.setOnCheckedChangeListener((box,on)->updateRgb.run());updateRgb.run();
+        SeekBar alpha=slider(body,"Button alpha",255,globalAlpha());
+        heading(body,"Shape");
+        CheckBox useRound=new CheckBox(game);useRound.setText("Use global rounding");useRound.setChecked(globalRounding()>=0);body.addView(useRound);
+        SeekBar rounding=slider(body,"Corner radius %",100,globalRounding()<0?25:globalRounding());
+        rounding.setEnabled(useRound.isChecked());useRound.setOnCheckedChangeListener((box,on)->rounding.setEnabled(on));
+        heading(body,"Outline");
+        CheckBox useOutline=keyboardOption(body,"Use global outline style",GLOBAL_USE_OUTLINE,false);
+        CheckBox enabled=keyboardOption(body,"Enable outline",GLOBAL_OUTLINE_ENABLED,false);
+        int outlineRgb=globalOutlineRgb();
+        SeekBar or=slider(body,"Red",255,Color.red(outlineRgb)),og=slider(body,"Green",255,Color.green(outlineRgb)),ob=slider(body,"Blue",255,Color.blue(outlineRgb));
+        SeekBar outlineAlpha=slider(body,"Outline alpha",255,globalOutlineAlpha());
+        SeekBar outlineWidth=slider(body,"Width (dp)",12,globalOutlineWidth());
+        Runnable updateOutline=()->{
+            enabled.setEnabled(useOutline.isChecked());
+            boolean on=useOutline.isChecked()&&enabled.isChecked();or.setEnabled(on);og.setEnabled(on);ob.setEnabled(on);outlineWidth.setEnabled(on);
+            // Alpha has always been global unless overridden per control.
+            outlineAlpha.setEnabled(true);
+        };
+        useOutline.setOnCheckedChangeListener((box,on)->updateOutline.run());enabled.setOnCheckedChangeListener((box,on)->updateOutline.run());updateOutline.run();
+        heading(body,"Layout snapping");
+        SeekBar snap=slider(body,"Snap unit (dp)",100,snapUnit());
+        TextView hint=new TextView(game);hint.setText("0 = off. Snap anchor-relative X/Y offsets and button width/height while editing. Existing layouts are not rearranged automatically. Screen edges and minimum size take priority.");hint.setTextSize(12);body.addView(hint);
+        new AlertDialog.Builder(game).setTitle("Global Button Settings").setView(scroll(body)).setPositiveButton("Save",(d,i)->{
+            prefs.edit().putBoolean(GLOBAL_USE_RGB,useRgb.isChecked()).putInt(GLOBAL_RGB,Color.rgb(r.getProgress(),g.getProgress(),b.getProgress()))
+                .putFloat("shortcutAlpha",alpha.getProgress()/255f)
+                .putInt(GLOBAL_ROUNDING,useRound.isChecked()?rounding.getProgress():-1)
+                .putBoolean(GLOBAL_USE_OUTLINE,useOutline.isChecked()).putBoolean(GLOBAL_OUTLINE_ENABLED,enabled.isChecked())
+                .putInt(GLOBAL_OUTLINE_RGB,Color.rgb(or.getProgress(),og.getProgress(),ob.getProgress()))
+                .putInt("globalOutlineAlpha9",outlineAlpha.getProgress()).putInt(GLOBAL_OUTLINE_WIDTH,Math.max(1,outlineWidth.getProgress()))
+                .putInt(SNAP_UNIT,snap.getProgress()).apply();
+            applyAllStyles();
+        }).setNegativeButton("Cancel",null).show();
     }
 
     private void globalTextDialog(){
