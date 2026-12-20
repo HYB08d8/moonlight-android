@@ -1919,10 +1919,12 @@ final class RemoteInputOverlay {
                 new String[]{"Ctrl","Win","Alt","Space","한/영","←","↓","→"},
                 new float[]{1.25f,1.25f,1.25f,5.75f,1.25f,1.5f,1.5f,1.5f});
         }
-        private float stripStart(){return Math.min(getWidth()*.2f,grip()*1.5f);}
+        private float stripStart(){return getWidth()*1.25f/KEYBOARD_UNITS;}
+        private float stripEnd(){return getWidth()*(KEYBOARD_UNITS-2f)/KEYBOARD_UNITS;}
+        private boolean topGrip(float x,float y){float g=Math.min(grip(),stripStart());return x>=0&&x<g&&y>=0&&y<Math.min(g,glideBar);}
         private void layoutSymbolKeys(){
             String base="1234567890-=", symbols="!@#$%^&*()_+";
-            float start=stripStart(),unit=(getWidth()-start)/symbols.length();
+            float start=stripStart(),unit=(stripEnd()-start)/symbols.length();
             float gap=Math.min(dp(1),Math.min(unit,glideBar)*.08f);
             for(int i=0;i<symbols.length();i++){
                 float left=start+i*unit,right=start+(i+1)*unit;
@@ -1951,7 +1953,15 @@ final class RemoteInputOverlay {
         private void row(float y,float h,String[] labels,String[] shifted,float[] weights){
             y+=glideBar;float unit=getWidth()/KEYBOARD_UNITS,x=0,gap=Math.min(dp(1),Math.min(unit,h)*.08f);
             for(int i=0;i<labels.length;i++){float width=unit*weights[i];
-                if(!labels[i].isEmpty())cells.add(new KeyCell(labels[i],shifted[i],cellCode(labels[i]),new RectF(x+gap,y+gap,x+width-gap,y+h-gap),new RectF(x,y,x+width,y+h)));
+                if(!labels[i].isEmpty()){
+                    // Esc and Backspace span the symbol strip and number row.
+                    // Match the strip bounds exactly so no candidate or symbol overlaps.
+                    boolean firstRow=y==glideBar;
+                    boolean esc=firstRow&&labels[i].equals("Esc"),back=firstRow&&labels[i].equals("<-");
+                    float left=back?stripEnd():x,right=esc?stripStart():back?getWidth():x+width;
+                    float top=(esc||back)?0:y;
+                    cells.add(new KeyCell(labels[i],shifted[i],cellCode(labels[i]),new RectF(left+gap,top+gap,right-gap,y+h-gap),new RectF(left,top,right,y+h)));
+                }
                 x+=width;}
         }
         private String displayedLabel(KeyCell cell){
@@ -2002,7 +2012,8 @@ final class RemoteInputOverlay {
                 drawKeyboardOutline(c,0,0,getWidth(),getHeight(),dp(6),dp(Math.max(1,Math.min(12,prefs.getInt(KB_FRAME+"_width",1)))),withAlpha(keyboardColor(KB_FRAME,Color.WHITE),keyboardAlpha(KB_FRAME,255)));
             }
             float g=grip();p.setColor(0xffaebbc8);p.setStrokeWidth(dp(2));p.setStyle(Paint.Style.STROKE);
-            c.drawLine(g*.25f,g*.8f,g*.25f,g*.25f,p);c.drawLine(g*.25f,g*.25f,g*.8f,g*.25f,p);
+            float tg=Math.min(g,Math.min(stripStart(),glideBar));
+            c.drawLine(tg*.25f,tg*.8f,tg*.25f,tg*.25f,p);c.drawLine(tg*.25f,tg*.25f,tg*.8f,tg*.25f,p);
             float w=getWidth(),h=getHeight();c.drawLine(w-g*.25f,h-g*.8f,w-g*.25f,h-g*.25f,p);c.drawLine(w-g*.25f,h-g*.25f,w-g*.8f,h-g*.25f,p);
             p.setStyle(Paint.Style.FILL);
         }
@@ -2020,8 +2031,8 @@ final class RemoteInputOverlay {
         private boolean glideEnabled(){return !korean&&prefs.getBoolean("kb13_glide_enabled",false);}
         private boolean glideLetter(KeyCell c){return c!=null&&c.normal.length()==1&&c.normal.charAt(0)>='a'&&c.normal.charAt(0)<='z';}
         private boolean glideAllowed(KeyCell c){return glideEnabled()&&glideLetter(c)&&held.isEmpty()&&!caps;}
-        boolean isCandidatePoint(float x,float y){return showingCandidates()&&glideBar>0&&x>=stripStart()&&x<getWidth()&&y>=0&&y<glideBar;}
-        private int candidateAt(float x){float start=stripStart();return Math.min(3,Math.max(0,(int)((x-start)*4/Math.max(1,getWidth()-start))));}
+        boolean isCandidatePoint(float x,float y){return showingCandidates()&&glideBar>0&&x>=stripStart()&&x<stripEnd()&&y>=0&&y<glideBar;}
+        private int candidateAt(float x){float start=stripStart();return Math.min(3,Math.max(0,(int)((x-start)*4/Math.max(1,stripEnd()-start))));}
         void invalidateCorrection(){if(!candidates.isEmpty()||glideCommitted){candidates.clear();committedGlide="";glideCommitted=false;invalidate();}}
         private void resetGlide(){glidePointer=-1;glideStart=null;gliding=false;glidePath.clear();candidatePointer=-1;candidateIndex=-1;}
         private void addGlidePoint(float x,float y,long time){
@@ -2063,8 +2074,8 @@ final class RemoteInputOverlay {
         }
         private void drawGlide(Canvas c){
             if(glideBar>0&&showingCandidates()){
-                float start=stripStart(),w=(getWidth()-start)/4f;
-                p.setStyle(Paint.Style.FILL);p.setColor(0xff222c39);c.drawRoundRect(0,0,getWidth(),glideBar,dp(4),dp(4),p);
+                float start=stripStart(),w=(stripEnd()-start)/4f;
+                p.setStyle(Paint.Style.FILL);p.setColor(0xff222c39);c.drawRoundRect(start,0,stripEnd(),glideBar,dp(4),dp(4),p);
                 p.setTextAlign(Paint.Align.CENTER);p.setTypeface(android.graphics.Typeface.DEFAULT);p.setTextSize(Math.min(dp(14),glideBar*.53f));
                 for(int i=0;i<Math.min(4,candidates.size());i++){
                     String word=candidates.get(i);boolean chosen=glideCommitted&&committedGlide.equals(word+(prefs.getBoolean("kb13_glide_space",false)?" ":""));
@@ -2114,11 +2125,11 @@ final class RemoteInputOverlay {
                 if(isCandidatePoint(x,y)){candidatePointer=id;candidateIndex=candidateAt(x);return true;}
                 if(glidePointer>=0){resetGlide();invalidate();}
                 KeyCell start=hit(x,y);
-                boolean corner=(x<stripStart()&&y<=Math.min(g,glideBar))||(x>=getWidth()-g*1.5f&&y>=getHeight()-g);
+                boolean corner=topGrip(x,y)||(x>=getWidth()-g*1.5f&&y>=getHeight()-g);
                 if(action==MotionEvent.ACTION_DOWN&&!corner&&!resizing&&drag<0&&glideAllowed(start)){
                     glidePointer=id;glideStart=start;glideTime=e.getEventTime();glidePath.clear();gliding=false;addGlidePoint(x,y,glideTime);invalidate();return true;
                 }
-                if(x<stripStart()&&y<=Math.min(g,glideBar)){
+                if(topGrip(x,y)){
                     tl=id;cornerMoved=false;
                     if(br<0){drag=id;dx=px(e,i);dy=py(e,i);ox=getX();oy=getY();}
                 }

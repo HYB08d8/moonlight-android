@@ -10,3 +10,5 @@ The remote PC does not expose composition/caret state. Correction sends Backspac
 Initial recognition runs synchronously; native/Android build and recognition latency are not verified yet. Test FUTO asset extraction, JNI ABI, candidate handling, switching templates, keyboard resizing, tap/drag gestures and remote backspace replacement before publishing.
 
 Keyboard layout: six rows, with a persistent shifted-number symbol row (! through +). Only active glide candidates replace this row with an opaque background; idle symbols use the normal Key 1 appearance. The floating keyboard is closed via the existing external keyboard toggle. The arrow keys are 1.5 units wide (previously 1), with Up directly above Down and next to slash. Corner move/resize handles remain.
+
+Esc and Backspace now span both the symbol and number rows. The symbol strip and opaque candidate panel occupy only the 12 number/punctuation columns between these keys; their hit regions never cover Esc or Backspace. The small upper-left move grip still taps as Esc.
