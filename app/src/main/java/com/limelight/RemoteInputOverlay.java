@@ -1816,8 +1816,9 @@ final class RemoteInputOverlay {
         private final int SHIFT=KeyEvent.KEYCODE_SHIFT_LEFT;
         private final class KeyCell {
             final String normal,shifted;final int code;final RectF box,hitBox;
-            final boolean key1;
-            KeyCell(String n,String s,int k,RectF r,RectF hit){normal=n;shifted=s;code=k;box=r;hitBox=hit;key1=n.equals("Space")||(n.length()==1&&k>0&&k!=KeyEvent.KEYCODE_DPAD_UP&&k!=KeyEvent.KEYCODE_DPAD_DOWN&&k!=KeyEvent.KEYCODE_DPAD_LEFT&&k!=KeyEvent.KEYCODE_DPAD_RIGHT);}
+            final boolean key1, symbol;
+            KeyCell(String n,String s,int k,RectF r,RectF hit){this(n,s,k,r,hit,false);}
+            KeyCell(String n,String s,int k,RectF r,RectF hit,boolean symbol){normal=n;shifted=s;code=k;box=r;hitBox=hit;this.symbol=symbol;key1=symbol||n.equals("Space")||(n.length()==1&&k>0&&k!=KeyEvent.KEYCODE_DPAD_UP&&k!=KeyEvent.KEYCODE_DPAD_DOWN&&k!=KeyEvent.KEYCODE_DPAD_LEFT&&k!=KeyEvent.KEYCODE_DPAD_RIGHT);}
         }
         Keyboard(){super(game);setFocusable(false);setClickable(true);setContentDescription("Floating remote keyboard");}
         private final class KeyPreview {
@@ -1896,11 +1897,12 @@ final class RemoteInputOverlay {
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);resetGlide();invalidateCorrection();layoutKeys();}
         private static final float KEYBOARD_UNITS=15.25f;
         private void layoutKeys(){
-            cells.clear();glideBar=glideEnabled()?Math.min(dp(36),getHeight()*.16f):0;
+            cells.clear();glideBar=getHeight()/6f;
             float h=(getHeight()-glideBar)/5f;
             if(h<=0||getWidth()<=0)return;
-            // Preserve staggered rows. Remove the extra right column, retain grave
-            // at the right of row two, and align Hide with the slash key's right edge.
+            // Permanent shifted-number symbol row, temporarily covered by candidates.
+            layoutSymbolKeys();
+            // Preserve the alphabet stagger; align wide Up and Down exactly.
             row(0,h,new String[]{"Esc","1","2","3","4","5","6","7","8","9","0","-","=","<-"},
                 new String[]{"Esc","!","@","#","$","%","^","&","*","(",")","_","+","<-"},
                 new float[]{1.25f,1,1,1,1,1,1,1,1,1,1,1,1,2});
@@ -1910,17 +1912,41 @@ final class RemoteInputOverlay {
             row(h*2,h,new String[]{"Caps","a","s","d","f","g","h","j","k","l",";","'","Enter"},
                 new String[]{"Caps","A","S","D","F","G","H","J","K","L",":","\"","Enter"},
                 new float[]{1.75f,1,1,1,1,1,1,1,1,1,1,1,2.5f});
-            row(h*3,h,new String[]{"Shift","z","x","c","v","b","n","m",",",".","/","","↑",""},
-                new String[]{"Shift","Z","X","C","V","B","N","M","<",">","?","","↑",""},
-                new float[]{2.25f,1,1,1,1,1,1,1,1,1,1,1,1,1});
-            row(h*4,h,new String[]{"Ctrl","Win","Alt","Space","한/영","Hide","←","↓","→"},
-                new String[]{"Ctrl","Win","Alt","Space","한/영","Hide","←","↓","→"},
-                new float[]{1.25f,1.25f,1.25f,5.75f,1.25f,1.5f,1,1,1});
+            row(h*3,h,new String[]{"Shift","z","x","c","v","b","n","m",",",".","/","↑",""},
+                new String[]{"Shift","Z","X","C","V","B","N","M","<",">","?","↑",""},
+                new float[]{2.25f,1,1,1,1,1,1,1,1,1,1,1.5f,1.5f});
+            row(h*4,h,new String[]{"Ctrl","Win","Alt","Space","한/영","←","↓","→"},
+                new String[]{"Ctrl","Win","Alt","Space","한/영","←","↓","→"},
+                new float[]{1.25f,1.25f,1.25f,5.75f,1.25f,1.5f,1.5f,1.5f});
+        }
+        private float stripStart(){return Math.min(getWidth()*.2f,grip()*1.5f);}
+        private void layoutSymbolKeys(){
+            String base="1234567890-=", symbols="!@#$%^&*()_+";
+            float start=stripStart(),unit=(getWidth()-start)/symbols.length();
+            float gap=Math.min(dp(1),Math.min(unit,glideBar)*.08f);
+            for(int i=0;i<symbols.length();i++){
+                float left=start+i*unit,right=start+(i+1)*unit;
+                String label=String.valueOf(symbols.charAt(i));
+                cells.add(new KeyCell(label,label,key(String.valueOf(base.charAt(i))),
+                    new RectF(left+gap,gap,right-gap,glideBar-gap),
+                    new RectF(left,0,right,glideBar),true));
+            }
+        }
+        private boolean showingCandidates(){return glideEnabled()&&!candidates.isEmpty();}
+        private void tapSymbol(KeyCell cell){
+            // Generate the same physical key chord as Shift+number, without
+            // changing the user's persistent modifier state.
+            preview(cell,cell.normal);
+            boolean synthetic=!held.containsKey(SHIFT)&&!held.containsKey(KeyEvent.KEYCODE_SHIFT_RIGHT);
+            if(synthetic)down(SHIFT);
+            down(cell.code);up(cell.code);
+            if(synthetic)up(SHIFT);
+            releaseToggledModifiers();
         }
         private int cellCode(String s){
             switch(s){case "↑":return KeyEvent.KEYCODE_DPAD_UP;case "←":return KeyEvent.KEYCODE_DPAD_LEFT;
                 case "↓":return KeyEvent.KEYCODE_DPAD_DOWN;case "→":return KeyEvent.KEYCODE_DPAD_RIGHT;
-                case "한/영":return -2;case "Hide":return -3;default:return key(s);}
+                case "한/영":return -2;default:return key(s);}
         }
         private void row(float y,float h,String[] labels,String[] shifted,float[] weights){
             y+=glideBar;float unit=getWidth()/KEYBOARD_UNITS,x=0,gap=Math.min(dp(1),Math.min(unit,h)*.08f);
@@ -1943,7 +1969,7 @@ final class RemoteInputOverlay {
         }
         @Override protected void onDraw(Canvas c){
             p.setStyle(Paint.Style.FILL);p.setColor(withAlpha(keyboardColor("kb13_bg",0xff1a222d),keyboardAlpha("kb13_bg",prefs.getInt("kb4_bg",217))));
-            c.drawRoundRect(0,0,getWidth(),getHeight(),dp(6),dp(6),p);
+            c.drawRoundRect(0,glideBar,getWidth(),getHeight(),dp(6),dp(6),p);
             // Read each color once per frame, not once per key.
             int fallback=prefs.getInt("kb4_keys",233);
             int alpha1=keyboardAlpha("kb13_key1",fallback),alpha2=keyboardAlpha("kb13_key2",fallback);
@@ -1957,6 +1983,7 @@ final class RemoteInputOverlay {
             int keyOutlineColor=withAlpha(keyboardColor(KB_KEY_OUTLINE,Color.WHITE),keyboardAlpha(KB_KEY_OUTLINE,255));
             float keyOutlineWidth=dp(Math.max(1,Math.min(12,prefs.getInt(KB_KEY_OUTLINE+"_width",1))));
             for(KeyCell cell:cells){
+                if(cell.symbol&&showingCandidates())continue;
                 int alpha=cell.key1?alpha1:alpha2;
                 int color=held.containsKey(cell.code)||(cell.code==KeyEvent.KEYCODE_CAPS_LOCK&&caps)?0xff527cab:(cell.key1?color1:color2);
                 p.setColor(withAlpha(color,alpha));c.drawRoundRect(cell.box,dp(3),dp(3),p);
@@ -1964,7 +1991,6 @@ final class RemoteInputOverlay {
                 String label=displayedLabel(cell);
                 int lum=(Color.red(color)*299+Color.green(color)*587+Color.blue(color)*114)/1000;
                 p.setColor(withAlpha(auto?(lum>160?Color.BLACK:Color.WHITE):textRgb,combinedAlpha(textAlpha,alpha,ignore)));p.setTextAlign(Paint.Align.CENTER);
-                if(cell.code==-3){drawHideIcon(c,cell.box);continue;}
                 p.setTextSize(Math.max(1,Math.min(textSize,cell.box.height()*heightLimit)));
                 float measured=p.measureText(label);
                 float available=cell.box.width()*.92f;
@@ -1988,30 +2014,14 @@ final class RemoteInputOverlay {
             c.drawRoundRect(left+inset,top+inset,right-inset,bottom-inset,corner,corner,p);
             p.setStyle(Paint.Style.FILL);
         }
-        private void drawHideIcon(Canvas c,RectF box){
-            float size=Math.min(box.width()*.70f,box.height()*.80f),cx=box.centerX(),cy=box.centerY()-size*.10f;
-            float left=cx-size*.5f,right=cx+size*.5f,top=cy-size*.32f,bottom=cy+size*.20f;
-            float stroke=Math.max(1,size*.055f);
-            p.setStrokeWidth(stroke);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);p.setStyle(Paint.Style.STROKE);
-            c.drawRoundRect(left,top,right,bottom,size*.08f,size*.08f,p);
-            for(int row=0;row<2;row++)for(int col=0;col<5;col++){
-                float x=left+size*(.16f+col*.17f),y=top+size*(.13f+row*.13f);
-                c.drawPoint(x,y,p);
-            }
-            c.drawLine(cx-size*.22f,bottom-size*.085f,cx+size*.22f,bottom-size*.085f,p);
-            float arrowY=bottom+size*.16f;
-            c.drawLine(cx-size*.14f,arrowY,cx,arrowY+size*.12f,p);
-            c.drawLine(cx,arrowY+size*.12f,cx+size*.14f,arrowY,p);
-            p.setStyle(Paint.Style.FILL);p.setStrokeCap(Paint.Cap.BUTT);
-        }
         private float px(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawX()-e.getX(0)+e.getX(i)-loc[0];}
         private float py(MotionEvent e,int i){int[] loc=new int[2];layer.getLocationOnScreen(loc);return e.getRawY()-e.getY(0)+e.getY(i)-loc[1];}
-        private KeyCell hit(float x,float y){for(KeyCell cell:cells)if(cell.hitBox.contains(x,y))return cell;return null;}
+        private KeyCell hit(float x,float y){for(KeyCell cell:cells)if((!cell.symbol||!showingCandidates())&&cell.hitBox.contains(x,y))return cell;return null;}
         private boolean glideEnabled(){return !korean&&prefs.getBoolean("kb13_glide_enabled",false);}
         private boolean glideLetter(KeyCell c){return c!=null&&c.normal.length()==1&&c.normal.charAt(0)>='a'&&c.normal.charAt(0)<='z';}
         private boolean glideAllowed(KeyCell c){return glideEnabled()&&glideLetter(c)&&held.isEmpty()&&!caps;}
-        boolean isCandidatePoint(float x,float y){return glideEnabled()&&glideBar>0&&x>=grip()*1.5f&&x<getWidth()&&y>=0&&y<glideBar;}
-        private int candidateAt(float x){float start=grip()*1.5f;return Math.min(3,Math.max(0,(int)((x-start)*4/Math.max(1,getWidth()-start))));}
+        boolean isCandidatePoint(float x,float y){return showingCandidates()&&glideBar>0&&x>=stripStart()&&x<getWidth()&&y>=0&&y<glideBar;}
+        private int candidateAt(float x){float start=stripStart();return Math.min(3,Math.max(0,(int)((x-start)*4/Math.max(1,getWidth()-start))));}
         void invalidateCorrection(){if(!candidates.isEmpty()||glideCommitted){candidates.clear();committedGlide="";glideCommitted=false;invalidate();}}
         private void resetGlide(){glidePointer=-1;glideStart=null;gliding=false;glidePath.clear();candidatePointer=-1;candidateIndex=-1;}
         private void addGlidePoint(float x,float y,long time){
@@ -2052,11 +2062,10 @@ final class RemoteInputOverlay {
             glideCommitted=game.sendOverlayText(next);committedGlide=glideCommitted?next:"";invalidate();
         }
         private void drawGlide(Canvas c){
-            if(glideBar>0&&glideEnabled()){
-                float start=grip()*1.5f,w=(getWidth()-start)/4f;
-                p.setStyle(Paint.Style.FILL);p.setColor(0xcc222c39);c.drawRect(start,0,getWidth(),glideBar,p);
+            if(glideBar>0&&showingCandidates()){
+                float start=stripStart(),w=(getWidth()-start)/4f;
+                p.setStyle(Paint.Style.FILL);p.setColor(0xff222c39);c.drawRoundRect(0,0,getWidth(),glideBar,dp(4),dp(4),p);
                 p.setTextAlign(Paint.Align.CENTER);p.setTypeface(android.graphics.Typeface.DEFAULT);p.setTextSize(Math.min(dp(14),glideBar*.53f));
-                if(candidates.isEmpty()){p.setColor(0xffb9c7d5);c.drawText(gliding?"Gliding…":"Glide · FUTO Swipe",start+(getWidth()-start)/2,glideBar/2-(p.ascent()+p.descent())/2,p);}
                 for(int i=0;i<Math.min(4,candidates.size());i++){
                     String word=candidates.get(i);boolean chosen=glideCommitted&&committedGlide.equals(word+(prefs.getBoolean("kb13_glide_space",false)?" ":""));
                     if(chosen){p.setColor(0xff375579);c.drawRect(start+i*w,0,start+(i+1)*w,glideBar,p);}
@@ -2105,11 +2114,11 @@ final class RemoteInputOverlay {
                 if(isCandidatePoint(x,y)){candidatePointer=id;candidateIndex=candidateAt(x);return true;}
                 if(glidePointer>=0){resetGlide();invalidate();}
                 KeyCell start=hit(x,y);
-                boolean corner=(x<=g*1.5f&&y<=g)||(x>=getWidth()-g*1.5f&&y>=getHeight()-g);
+                boolean corner=(x<stripStart()&&y<=Math.min(g,glideBar))||(x>=getWidth()-g*1.5f&&y>=getHeight()-g);
                 if(action==MotionEvent.ACTION_DOWN&&!corner&&!resizing&&drag<0&&glideAllowed(start)){
                     glidePointer=id;glideStart=start;glideTime=e.getEventTime();glidePath.clear();gliding=false;addGlidePoint(x,y,glideTime);invalidate();return true;
                 }
-                if(x<=g*1.5f&&y<=g){
+                if(x<stripStart()&&y<=Math.min(g,glideBar)){
                     tl=id;cornerMoved=false;
                     if(br<0){drag=id;dx=px(e,i);dy=py(e,i);ox=getX();oy=getY();}
                 }
@@ -2117,9 +2126,9 @@ final class RemoteInputOverlay {
                 else if(!resizing&&drag<0){
                     KeyCell cell=hit(x,y);
                     if(cell!=null){int k=cell.code;String label=displayedLabel(cell);
-                        if(k!=-3)preview(cell,label);
+                        if(cell.symbol){tapSymbol(cell);invalidate();return true;}
+                        preview(cell,label);
                         if(toggleModifier(k))toggleLock(k);
-                        else if(k==-3){toggleKeyboard();return true;}
                         else if(k==-2){
                             korean=!korean;layoutKeys();
                             if(prefs.getBoolean("koreanWinSpace",false)){
