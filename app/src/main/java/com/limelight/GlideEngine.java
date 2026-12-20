@@ -78,13 +78,13 @@ final class GlideEngine {
         }
         if(trie!=0)nativeFree(trie);trie=replacement;dictionaryKey=key;
     }
-    synchronized List<String> recognize(List<Point> path,float[] cx,float[] cy,boolean english,boolean code,String custom)throws IOException{
+    synchronized List<String> recognize(List<Point> path,float[] cx,float[] cy,boolean english,boolean code,String custom,boolean partial)throws IOException{
         if(path.size()<2)return Collections.emptyList();
         init();rebuild(english,code,custom,cx,cy);
         if(frequencies.isEmpty())return Collections.emptyList();
         int n=path.size();float[] x=new float[n],y=new float[n],t=new float[n];
         for(int i=0;i<n;i++){Point p=path.get(i);x[i]=p.x;y[i]=p.y;t[i]=i==0?0:Math.max(t[i-1]+.01f,p.t);}
-        List<SwipeDecoder.Result> results=decoder.recognize(x,y,t,12,150,null);
+        List<SwipeDecoder.Result> results=decoder.recognize(x,y,t,partial?8:12,partial?80:150,null);
         LinkedHashSet<String> words=new LinkedHashSet<>();
         for(SwipeDecoder.Result r:results){
             Set<String> mapped=outputs.get(r.getWord());if(mapped!=null&&!mapped.isEmpty())words.add(mapped.iterator().next());

@@ -1761,6 +1761,7 @@ final class RemoteInputOverlay {
         TextView autoHint=new TextView(game);autoHint.setText("Release toggled Ctrl, Shift and Alt when another key is released. Other toggle keys do not trigger this.");autoHint.setTextSize(12);body.addView(autoHint);
         heading(body,"Glide typing — Powered by FUTO Swipe");
         CheckBox glide=keyboardOption(body,"Enable English glide typing", "kb13_glide_enabled",false);
+        CheckBox livePreview=keyboardOption(body,"Live suggestions while gliding", "kb13_glide_live",true);
         CheckBox autoCommit=keyboardOption(body,"Automatically enter first candidate", "kb13_glide_auto",true);
         CheckBox autoSpace=keyboardOption(body,"Append space after glide", "kb13_glide_space",false);
         CheckBox coding=keyboardOption(body,"Include C# / Unity dictionary", "kb13_glide_code",true);
@@ -1778,7 +1779,7 @@ final class RemoteInputOverlay {
             ed.putBoolean(KEY_PREVIEW_ENABLED,highlight.isChecked()).putBoolean("kb13_toggle_ctrl",ctrl.isChecked()).putBoolean("kb13_toggle_shift",shift.isChecked()).putBoolean("kb13_toggle_alt",alt.isChecked())
                 .putBoolean(AUTO_RELEASE_MODIFIERS,autoRelease.isChecked())
                 .putBoolean("kb13_drag_wasd",wasd.isChecked()).putBoolean("kb13_drag_arrows",arrows.isChecked()).apply();
-            prefs.edit().putBoolean("kb13_glide_enabled",glide.isChecked()).putBoolean("kb13_glide_auto",autoCommit.isChecked()).putBoolean("kb13_glide_space",autoSpace.isChecked()).putBoolean("kb13_glide_code",coding.isChecked()).putBoolean("kb13_glide_english",english.isChecked()).apply();
+            prefs.edit().putBoolean("kb13_glide_enabled",glide.isChecked()).putBoolean("kb13_glide_live",livePreview.isChecked()).putBoolean("kb13_glide_auto",autoCommit.isChecked()).putBoolean("kb13_glide_space",autoSpace.isChecked()).putBoolean("kb13_glide_code",coding.isChecked()).putBoolean("kb13_glide_english",english.isChecked()).apply();
             keyboard.layoutKeys();keyboard.invalidate();
         }).setNegativeButton("Cancel",null).show();
     }
@@ -1797,6 +1798,18 @@ final class RemoteInputOverlay {
         private final GlideEngine glideEngine=new GlideEngine(game);
         private final ArrayList<GlideEngine.Point> glidePath=new ArrayList<>();
         private final ArrayList<String> candidates=new ArrayList<>();
+        private final ArrayList<String> liveCandidates=new ArrayList<>();
+        private static final long LIVE_INTERVAL_MS=110;
+        // One preview inference at a time, with no accumulated queue.
+        private final java.util.concurrent.ThreadPoolExecutor liveWorker=
+            new java.util.concurrent.ThreadPoolExecutor(0,1,15,java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<Runnable>());
+        private final android.os.Handler liveHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+        private long glideGeneration=0;
+        private boolean liveBusy=false;
+        private int liveLastSize=0;
+        private long liveLastRequest=0;
+        private final Runnable liveTick=()->maybePreview();
         private int glidePointer=-1,candidatePointer=-1,candidateIndex=-1;
         private KeyCell glideStart;
         private boolean gliding;
@@ -1934,7 +1947,7 @@ final class RemoteInputOverlay {
                     new RectF(left,0,right,glideBar),true));
             }
         }
-        private boolean showingCandidates(){return glideEnabled()&&!candidates.isEmpty();}
+        private boolean showingCandidates(){return glideEnabled()&&(!candidates.isEmpty()||(gliding&&!liveCandidates.isEmpty()));}
         private void tapSymbol(KeyCell cell){
             // Generate the same physical key chord as Shift+number, without
             // changing the user's persistent modifier state.
@@ -2014,7 +2027,7 @@ final class RemoteInputOverlay {
             float g=grip();p.setColor(0xffaebbc8);p.setStrokeWidth(dp(2));p.setStyle(Paint.Style.STROKE);
             float tg=Math.min(g,Math.min(stripStart(),glideBar));
             c.drawLine(tg*.25f,tg*.8f,tg*.25f,tg*.25f,p);c.drawLine(tg*.25f,tg*.25f,tg*.8f,tg*.25f,p);
-            float w=getWidth(),h=getHeight();c.drawLine(w-g*.25f,h-g*.8f,w-g*.25f,h-g*.25f,p);c.drawLine(w-g*.25f,h-g*.25f,w-g*.8f,h-g*.25f,p);
+            float w=getWidth(),h=getHeight();if(tl>=0||resizing){c.drawLine(w-g*.25f,h-g*.8f,w-g*.25f,h-g*.25f,p);c.drawLine(w-g*.25f,h-g*.25f,w-g*.8f,h-g*.25f,p);}
             p.setStyle(Paint.Style.FILL);
         }
         private void drawKeyboardOutline(Canvas c,float left,float top,float right,float bottom,float radius,float width,int color){
@@ -2031,10 +2044,15 @@ final class RemoteInputOverlay {
         private boolean glideEnabled(){return !korean&&prefs.getBoolean("kb13_glide_enabled",false);}
         private boolean glideLetter(KeyCell c){return c!=null&&c.normal.length()==1&&c.normal.charAt(0)>='a'&&c.normal.charAt(0)<='z';}
         private boolean glideAllowed(KeyCell c){return glideEnabled()&&glideLetter(c)&&held.isEmpty()&&!caps;}
-        boolean isCandidatePoint(float x,float y){return showingCandidates()&&glideBar>0&&x>=stripStart()&&x<stripEnd()&&y>=0&&y<glideBar;}
+        private boolean inGlideStrip(float x,float y){return glideBar>0&&x>=stripStart()&&x<stripEnd()&&y>=0&&y<glideBar;}
+        boolean isCandidatePoint(float x,float y){return glideEnabled()&&glidePointer<0&&!candidates.isEmpty()&&inGlideStrip(x,y);}
         private int candidateAt(float x){float start=stripStart();return Math.min(3,Math.max(0,(int)((x-start)*4/Math.max(1,stripEnd()-start))));}
         void invalidateCorrection(){if(!candidates.isEmpty()||glideCommitted){candidates.clear();committedGlide="";glideCommitted=false;invalidate();}}
-        private void resetGlide(){glidePointer=-1;glideStart=null;gliding=false;glidePath.clear();candidatePointer=-1;candidateIndex=-1;}
+        private void resetGlide(){
+            glideGeneration++;liveHandler.removeCallbacks(liveTick);liveCandidates.clear();
+            liveLastSize=0;liveLastRequest=0;
+            glidePointer=-1;glideStart=null;gliding=false;glidePath.clear();candidatePointer=-1;candidateIndex=-1;
+        }
         private void addGlidePoint(float x,float y,long time){
             if(glidePath.size()>=4096)return;
             glidePath.add(new GlideEngine.Point(x,y,Math.max(0,time-glideTime)));
@@ -2043,17 +2061,56 @@ final class RemoteInputOverlay {
                 if((next!=null&&glideLetter(next)&&next!=glideStart)||Math.hypot(x-glidePath.get(0).x,y-glidePath.get(0).y)>Math.max(dp(8),glideStart.box.width()*.65f))gliding=true;
             }
         }
-        private void finishGlide(){
-            if(!gliding){if(glideStart!=null){preview(glideStart,displayedLabel(glideStart));down(glideStart.code);up(glideStart.code);releaseToggledModifiers();}resetGlide();return;}
-            float[] cx=new float[26],cy=new float[26];
+        private final class GlideSnapshot {
+            final float[] cx=new float[26],cy=new float[26];
+            final ArrayList<GlideEngine.Point> path=new ArrayList<>();
+            final boolean english=prefs.getBoolean("kb13_glide_english",true),code=prefs.getBoolean("kb13_glide_code",true);
+            final String custom=prefs.getString("glide_custom_words","");
+            GlideSnapshot(){
             float left=Float.MAX_VALUE,top=Float.MAX_VALUE,right=0,bottom=0;
             for(KeyCell k:cells)if(glideLetter(k)){left=Math.min(left,k.hitBox.left);right=Math.max(right,k.hitBox.right);top=Math.min(top,k.hitBox.top);bottom=Math.max(bottom,k.hitBox.bottom);}
             for(KeyCell k:cells)if(glideLetter(k)){int n=k.normal.charAt(0)-'a';cx[n]=(k.hitBox.centerX()-left)/Math.max(1,right-left);cy[n]=(k.hitBox.centerY()-top)/Math.max(1,bottom-top);}
-            ArrayList<GlideEngine.Point> path=new ArrayList<>();
             for(GlideEngine.Point p:glidePath)path.add(new GlideEngine.Point(clamp((p.x-left)/Math.max(1,right-left),0,1),clamp((p.y-top)/Math.max(1,bottom-top),0,1),p.t));
+            }
+            java.util.List<String> recognize(boolean partial)throws java.io.IOException{
+                return glideEngine.recognize(path,cx,cy,english,code,custom,partial);
+            }
+        }
+        private void maybePreview(){
+            liveHandler.removeCallbacks(liveTick);
+            if(!gliding||glidePointer<0||!glideEnabled()||!prefs.getBoolean("kb13_glide_live",true))return;
+            if(liveBusy||glidePath.size()<=liveLastSize)return;
+            long now=android.os.SystemClock.uptimeMillis();
+            long delay=LIVE_INTERVAL_MS-(now-liveLastRequest);
+            if(liveLastRequest!=0&&delay>0){liveHandler.postDelayed(liveTick,delay);return;}
+            final long generation=glideGeneration;
+            final GlideSnapshot snapshot=new GlideSnapshot();
+            liveLastSize=glidePath.size();liveLastRequest=now;liveBusy=true;
+            liveWorker.execute(()->{
+                java.util.List<String> result=java.util.Collections.emptyList();
+                boolean ok=true;
+                try{result=snapshot.recognize(true);}
+                catch(Exception|LinkageError ex){ok=false;android.util.Log.w("MoonMapGlide","Partial glide recognition failed",ex);}
+                final java.util.List<String> words=result;
+                final boolean success=ok;
+                liveHandler.post(()->{
+                    liveBusy=false;
+                    if(generation==glideGeneration&&gliding&&glidePointer>=0&&glideEnabled()){
+                        if(success){liveCandidates.clear();liveCandidates.addAll(words);invalidate();}
+                        else {liveLastSize=4096;}
+                    }
+                    maybePreview();
+                });
+            });
+        }
+        private void finishGlide(){
+            if(!gliding){if(glideStart!=null){preview(glideStart,displayedLabel(glideStart));down(glideStart.code);up(glideStart.code);releaseToggledModifiers();}resetGlide();return;}
+            GlideSnapshot snapshot=new GlideSnapshot();
             resetGlide();invalidateCorrection();
             try{
-                candidates.addAll(glideEngine.recognize(path,cx,cy,prefs.getBoolean("kb13_glide_english",true),prefs.getBoolean("kb13_glide_code",true),prefs.getString("glide_custom_words","")));
+                // Final recognition stays ordered with remote key events.
+                // Any in-flight preview is serialized by GlideEngine and ignored on return.
+                candidates.addAll(snapshot.recognize(false));
                 if(!candidates.isEmpty()&&prefs.getBoolean("kb13_glide_auto",true))chooseCandidate(0);
                 if(candidates.isEmpty())Toast.makeText(game,"No glide match",Toast.LENGTH_SHORT).show();
             }catch(Exception|LinkageError ex){android.util.Log.e("MoonMapGlide","Glide initialization / recognition failed",ex);Toast.makeText(game,"Glide engine unavailable",Toast.LENGTH_SHORT).show();}
@@ -2077,10 +2134,12 @@ final class RemoteInputOverlay {
                 float start=stripStart(),w=(stripEnd()-start)/4f;
                 p.setStyle(Paint.Style.FILL);p.setColor(0xff222c39);c.drawRoundRect(start,0,stripEnd(),glideBar,dp(4),dp(4),p);
                 p.setTextAlign(Paint.Align.CENTER);p.setTypeface(android.graphics.Typeface.DEFAULT);p.setTextSize(Math.min(dp(14),glideBar*.53f));
-                for(int i=0;i<Math.min(4,candidates.size());i++){
-                    String word=candidates.get(i);boolean chosen=glideCommitted&&committedGlide.equals(word+(prefs.getBoolean("kb13_glide_space",false)?" ":""));
+                boolean partial=gliding&&glidePointer>=0&&!liveCandidates.isEmpty();
+                ArrayList<String> visible=partial?liveCandidates:candidates;
+                for(int i=0;i<Math.min(4,visible.size());i++){
+                    String word=visible.get(i);boolean chosen=!partial&&glideCommitted&&committedGlide.equals(word+(prefs.getBoolean("kb13_glide_space",false)?" ":""));
                     if(chosen){p.setColor(0xff375579);c.drawRect(start+i*w,0,start+(i+1)*w,glideBar,p);}
-                    p.setColor(Color.WHITE);p.setTextSize(Math.min(dp(14),glideBar*.53f));
+                    p.setColor(partial?0xffd3dfeb:Color.WHITE);p.setTextSize(Math.min(dp(14),glideBar*.53f));
                     float m=p.measureText(word);if(m>w-dp(4))p.setTextSize(Math.max(1,p.getTextSize()*(w-dp(4))/m));
                     c.drawText(word,start+(i+.5f)*w,glideBar/2-(p.ascent()+p.descent())/2,p);
                 }
@@ -2123,17 +2182,19 @@ final class RemoteInputOverlay {
             if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN){
                 float x=e.getX(i),y=e.getY(i),g=grip();
                 if(isCandidatePoint(x,y)){candidatePointer=id;candidateIndex=candidateAt(x);return true;}
+                if(glidePointer>=0&&!liveCandidates.isEmpty()&&inGlideStrip(x,y))return true;
                 if(glidePointer>=0){resetGlide();invalidate();}
                 KeyCell start=hit(x,y);
-                boolean corner=topGrip(x,y)||(x>=getWidth()-g*1.5f&&y>=getHeight()-g);
+                boolean resizeGrip=tl>=0&&br<0&&start!=null&&start.code==KeyEvent.KEYCODE_DPAD_RIGHT;
+                boolean corner=topGrip(x,y)||resizeGrip;
                 if(action==MotionEvent.ACTION_DOWN&&!corner&&!resizing&&drag<0&&glideAllowed(start)){
-                    glidePointer=id;glideStart=start;glideTime=e.getEventTime();glidePath.clear();gliding=false;addGlidePoint(x,y,glideTime);invalidate();return true;
+                    resetGlide();glidePointer=id;glideStart=start;glideTime=e.getEventTime();addGlidePoint(x,y,glideTime);invalidate();return true;
                 }
-                if(topGrip(x,y)){
+                if(topGrip(x,y)&&tl<0){
                     tl=id;cornerMoved=false;
                     if(br<0){drag=id;dx=px(e,i);dy=py(e,i);ox=getX();oy=getY();}
                 }
-                else if(x>=getWidth()-g*1.5f&&y>=getHeight()-g){br=id;if(tl<0){cornerMoved=false;bx=px(e,i);by=py(e,i);}}
+                else if(resizeGrip){br=id;}
                 else if(!resizing&&drag<0){
                     KeyCell cell=hit(x,y);
                     if(cell!=null){int k=cell.code;String label=displayedLabel(cell);
@@ -2158,7 +2219,7 @@ final class RemoteInputOverlay {
             if(action==MotionEvent.ACTION_MOVE){
                 if(glidePointer>=0){int j=e.findPointerIndex(glidePointer);if(j>=0){
                     for(int h=0;h<e.getHistorySize();h++)addGlidePoint(e.getHistoricalX(j,h),e.getHistoricalY(j,h),e.getHistoricalEventTime(h));
-                    addGlidePoint(e.getX(j),e.getY(j),e.getEventTime());invalidate();}return true;}
+                    addGlidePoint(e.getX(j),e.getY(j),e.getEventTime());maybePreview();invalidate();}return true;}
                 if(resizing){
                     int a=e.findPointerIndex(tl),b=e.findPointerIndex(br);
                     if(a>=0&&b>=0){
@@ -2170,7 +2231,6 @@ final class RemoteInputOverlay {
                         rect(left,top,right-left,bottom-top);
                     }
                 }else if(drag>=0){int d=e.findPointerIndex(drag);if(d>=0){float mx=px(e,d)-dx,my=py(e,d)-dy;if(Math.abs(mx)+Math.abs(my)>dp(4))cornerMoved=true;if(cornerMoved)move(this,ox+mx,oy+my);}}
-                else if(br>=0){int d=e.findPointerIndex(br);if(d>=0&&Math.abs(px(e,d)-bx)+Math.abs(py(e,d)-by)>dp(4))cornerMoved=true;}
                 if(!resizing&&drag<0)updateDragKeys(e);
                 return true;
             }
@@ -2179,10 +2239,10 @@ final class RemoteInputOverlay {
                 if(id==glidePointer){addGlidePoint(e.getX(i),e.getY(i),e.getEventTime());finishGlide();invalidate();return true;}
                 dragGroups.remove(id);Integer k=fingers.remove(id);if(k!=null)up(k);
                 boolean consumeModifiers=modifierReleasePointers.remove(id);
-                if((id==tl||id==br)&&!cornerMoved&&!resizing){int tap=id==tl?KeyEvent.KEYCODE_ESCAPE:KeyEvent.KEYCODE_DPAD_RIGHT;down(tap);up(tap);consumeModifiers=true;}
+                if(id==tl&&!cornerMoved&&!resizing){down(KeyEvent.KEYCODE_ESCAPE);up(KeyEvent.KEYCODE_ESCAPE);consumeModifiers=true;}
                 if(consumeModifiers)releaseToggledModifiers();
                 if(id==drag){drag=-1;if(cornerMoved)saveRect();}
-                if(id==tl||id==br){if(resizing)saveRect();resizing=false;if(id==tl)tl=-1;if(id==br)br=-1;
+                if(id==tl||id==br){if(resizing)saveRect();resizing=false;if(id==tl){tl=-1;br=-1;}if(id==br)br=-1;
                     if(tl>=0){int a=e.findPointerIndex(tl);if(a>=0){drag=tl;dx=px(e,a);dy=py(e,a);ox=getX();oy=getY();}}}
                 invalidate();return true;
             }
