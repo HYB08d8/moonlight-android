@@ -26,3 +26,7 @@
 # jMDNS
 -dontwarn javax.jmdns.impl.DNSCache
 -dontwarn org.slf4j.**
+
+# JNI uses these exact class and method names.
+-keep class org.futo.ml.inference.** { *; }
+-keep class com.limelight.GlideEngine { *; }

@@ -1,0 +1,10 @@
+# MoonMap Glide (experimental)
+Based on custom-input; separate install ID com.limelight.remoteinput.glide (Android 7+).
+Run `bash scripts/setup-glide.sh` before `./gradlew assembleNonRootRelease`.
+The engine is FUTO Swipe (GPL-3.0): https://gitlab.futo.org/keyboard/swipe-library
+Model weights: https://huggingface.co/futo-org/futo-swipe (FUTO Model Weights License 1.0; visible attribution in settings and candidate bar).
+English frequency list: https://github.com/first20hours/google-10000-english (license bundled by setup).
+The prebuilt AAR is pinned; check its ABI/API against the public Kotlin interface before release.
+Settings > Keyboard Settings > Glide typing: disabled by default. English-only; glide supersedes WASD drag on letters when no modifiers are down. Drag arrows unchanged. Auto commit on by default; auto space off. Four candidates. User dictionary accepts one word per line or pattern TAB output TAB integer weight. Both built-in lists can be disabled independently.
+The remote PC does not expose composition/caret state. Correction sends Backspace once per character of the previously inserted string, then UTF-8 text. The correction window is invalidated by other local touches or keyboard events, but external host edits/IDE transformations cannot be observed. Disable Auto commit for safety.
+Initial recognition runs synchronously; native/Android build and recognition latency are not verified yet. Test FUTO asset extraction, JNI ABI, candidate handling, switching templates, keyboard resizing, tap/drag gestures and remote backspace replacement before publishing.

@@ -202,6 +202,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
     private RemoteInputOverlay remoteInputOverlay;
 
+    boolean sendOverlayText(String text) {
+        if (!connected || conn == null || text.isEmpty()) return false;
+        conn.sendUtf8Text(text);
+        return true;
+    }
+
     private boolean volumeMouseEnabled() {
         return getSharedPreferences("RemoteInput", MODE_PRIVATE).getBoolean("volumeMouse", true);
     }
@@ -221,12 +227,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
-        if (remoteInputOverlay != null && remoteInputOverlay.handleEditTouch(event)) return true;
+        if (remoteInputOverlay != null) {
+            remoteInputOverlay.observeGlideTouch(event);
+            if (remoteInputOverlay.handleEditTouch(event)) return true;
+        }
         return super.dispatchTouchEvent(event);
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (remoteInputOverlay != null && event.getAction() == KeyEvent.ACTION_DOWN) remoteInputOverlay.invalidateGlideCorrection();
         int code = event.getKeyCode();
         boolean left = code == KeyEvent.KEYCODE_VOLUME_UP;
         if ((left || code == KeyEvent.KEYCODE_VOLUME_DOWN) && connected && conn != null && volumeMouseEnabled()) {
