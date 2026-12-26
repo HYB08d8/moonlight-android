@@ -1,4 +1,4 @@
-name: Publish MoonMap v1.0.0
+name: Publish MoonMap v1.1.0
 
 on:
   push:
@@ -20,9 +20,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: moonmap-v1.0.0
-      BUILT_COMMIT: 8b1e559905bb6447f63a990888dab4b5a82e8c46
-      BUILD_RUN: '48969548085'
+      RELEASE_TAG: moonmap-v1.1.0
+      BUILT_COMMIT: 22b8964df8f1faa0e1f09aaca7c3bf8c1c8acfd6
+      BUILD_RUN: '51906393369'
     steps:
       - name: Retrieve verified release APK
         shell: bash
@@ -42,25 +42,34 @@ jobs:
             exit 1
           fi
           cat > release-notes.md <<'EOF'
-          # MoonMap v1.0.0
+          # MoonMap v1.1.0
 
-          An unofficial Android fork of Moonlight (based on Moonlight Android 12.2) with customizable remote-input controls for Sunshine and GameStream.
+          MoonMap is an independent, unofficial fork of Moonlight Android 12.2.
+          This release integrates the experimental Glide features into the standard MoonMap app.
 
-          ## Features
-          - Custom buttons, keyboard shortcuts, joysticks, floating mouse zones and Xbox controls
-          - Desktop and Xbox layouts with JSON import/export and instant switching
-          - Floating keyboard with Korean/English switching, optional key previews, drag input and one-shot modifiers
-          - Volume buttons as mouse buttons
-          - Custom colors, opacity, outlines, sizes and screen anchors
+          ## 변경 사항
+          - 영어 글라이드 입력, 실시간 추천, C# / Unity 사전과 사용자 사전 추가
+          - 숫자·기호 두 줄 표시 선택, 기존 5줄 키보드 지원, 화살표 길게 누르기 개선
+          - 원격 입력 설정 한국어/영어 전환 및 설명 위치와 투명도 용어 정리
+          - 표시/숨기기 버튼을 일반 사용자 설정 버튼으로 통합
+          - 한글/영문 텍스트 직접 입력 선택 기능 (글라이드 및 직접 입력 기본 OFF)
 
-          ## Install
-          Download MoonMap-release.apk and install it on Android. The package ID is com.limelight.remoteinput. The APK is a non-debuggable release signed with the same permanent key as earlier custom builds.
+          ## Install / 업데이트
+          Download MoonMap-release.apk and install over the previous MoonMap.
+          Package: com.limelight.remoteinput. Version: 1.1.0 (317). Android 7.0+.
+          The release APK is non-debuggable and signed with the original permanent signing key.
+          The separate experimental Glide app has a different package ID; its private settings
+          are not automatically transferred.
 
           ## Credits and source
-          Based on [Moonlight Android](https://github.com/moonlight-stream/moonlight-android), licensed under GPL-3.0. This is an unofficial fork, not an official Moonlight release.
-          [Source code for this exact APK](https://github.com/HYB08d8/moonlight-android/tree/8b1e559905bb6447f63a990888dab4b5a82e8c46) · [Build and signing verification](https://github.com/HYB08d8/moonlight-android/actions/runs/48969548085).
+          Based on [Moonlight Android](https://github.com/moonlight-stream/moonlight-android), GPL-3.0.
+          Glide typing is powered by [FUTO Swipe](https://gitlab.futo.org/keyboard/swipe-library).
+          [Model weights](https://huggingface.co/futo-org/futo-swipe) are under the FUTO Model Weights License 1.0.
+          See [Glide dependency and license details](https://github.com/HYB08d8/moonlight-android/blob/22b8964df8f1faa0e1f09aaca7c3bf8c1c8acfd6/docs/GLIDE.md).
+          [Exact APK source](https://github.com/HYB08d8/moonlight-android/tree/22b8964df8f1faa0e1f09aaca7c3bf8c1c8acfd6) · [Successful build and signing verification](https://github.com/HYB08d8/moonlight-android/actions/runs/51906393369).
+          Direct text input and replacement behavior may vary by host application; test on your device before relying on it.
           EOF
           gh release create "$RELEASE_TAG" release-apk/MoonMap-release.apk \
-            --target "$BUILT_COMMIT" --title "MoonMap v1.0.0" \
+            --target "$BUILT_COMMIT" --title "MoonMap v1.1.0" \
             --notes-file release-notes.md --latest
           gh release view "$RELEASE_TAG" --json url,assets,isDraft,isPrerelease
