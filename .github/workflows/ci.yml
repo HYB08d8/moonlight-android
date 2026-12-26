@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - custom-input
+    paths-ignore:
+      - '.github/workflows/publish-moonmap.yml'
   workflow_dispatch:
 
 concurrency:
@@ -38,6 +40,16 @@ jobs:
         run: |
           set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+
+      - name: Prepare pinned FUTO Glide dependencies
+        run: bash scripts/setup-glide.sh
+
+      - name: Test Korean composition and settings text
+        run: |
+          mkdir -p "$RUNNER_TEMP/moonmap-tests"
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/moonmap-tests" app/src/main/java/com/limelight/HangulComposer.java app/src/main/java/com/limelight/RemoteInputStrings.java tools/HangulComposerTest.java tools/RemoteInputStringsTest.java
+          java -cp "$RUNNER_TEMP/moonmap-tests" com.limelight.HangulComposerTest
+          java -cp "$RUNNER_TEMP/moonmap-tests" com.limelight.RemoteInputStringsTest
 
       - name: Build and check
         run: ./gradlew assembleNonRootRelease
@@ -83,6 +95,7 @@ jobs:
             aapt="$(dirname "$signer")/aapt"
             badging="$("$aapt" dump badging "$output")"
             grep -Fq "package: name='com.limelight.remoteinput'" <<< "$badging"
+            grep -Fq "versionCode='317' versionName='1.1.0'" <<< "$badging"
             grep -Fq "application-label:'MoonMap'" <<< "$badging"
             if grep -q "^application-debuggable" <<< "$badging"; then
               echo "::error::Release APK is debuggable"

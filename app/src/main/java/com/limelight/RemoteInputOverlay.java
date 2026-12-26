@@ -395,9 +395,14 @@ final class RemoteInputOverlay {
         t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);
         t.setPadding(0,first?dp(4):0,0,dp(8));parent.addView(t);
     }
+    private TextView description(LinearLayout parent,String message){
+        TextView note=new TextView(game);note.setText(tr(message));note.setTextSize(12);
+        note.setPadding(dp(12),0,dp(4),dp(8));parent.addView(note,new LinearLayout.LayoutParams(-1,-2));
+        return note;
+    }
     private SeekBar slider(LinearLayout parent,String label,int max,int value){
-        LinearLayout row=new LinearLayout(game);row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name=new TextView(game);name.setText(tr(label));name.setTextSize(13);row.addView(name,new LinearLayout.LayoutParams(dp(92),dp(32)));
+        LinearLayout row=new LinearLayout(game);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(dp(36));
+        TextView name=new TextView(game);name.setText(tr(label));name.setTextSize(13);row.addView(name,new LinearLayout.LayoutParams(dp(112),-2));
         SeekBar bar=new SeekBar(game);bar.setMax(Math.max(1,max));bar.setProgress(Math.max(0,Math.min(max,value)));row.addView(bar,new LinearLayout.LayoutParams(0,dp(32),1));
         TextView num=new TextView(game);num.setText(String.valueOf(bar.getProgress()));num.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         num.setPadding(dp(4),0,dp(4),0);num.setContentDescription(tr(label));
@@ -440,7 +445,8 @@ final class RemoteInputOverlay {
                 }
                 body.addView(line);
             }
-            TextView note=new TextView(game);note.setText(tr("Offsets are in dp from the selected anchor. +X = right, +Y = down.")+(snapUnit()>0?tr(" Snap: ")+snapUnit()+" dp.":""));note.setTextSize(12);body.addView(note);
+            TextView note=description(body,"The anchor is the reference point on the screen. Positive X moves right; positive Y moves down.");
+        if(snapUnit()>0)note.append(tr(" Snap: ")+snapUnit()+" dp.");
             width=slider(body,"Width (dp)",Math.max(1,(int)(layer.getWidth()/density())),Math.round(v.getLayoutParams().width/density()));
             height=slider(body,"Height (dp)",Math.max(1,(int)(layer.getHeight()/density())),Math.round(v.getLayoutParams().height/density()));
             offsetX=offsetField(body,"Offset X (dp)",(v.getX()-anchorBaseX(selected,v.getLayoutParams().width))/density());
@@ -512,6 +518,7 @@ final class RemoteInputOverlay {
         rgbOverride.setOnCheckedChangeListener((box,on)->enableRgb.run());enableRgb.run();
         CheckBox override=new CheckBox(game);override.setText(tr("Override global button alpha"));override.setChecked(customAlpha(p));body.addView(override);
         SeekBar alpha=slider(body,"A",255,prefs.getInt("style4_"+p.id+"_a",255));
+        description(body,"If independent transparency is off, the global button transparency is used.");
         alpha.setEnabled(override.isChecked());override.setOnCheckedChangeListener((box,checked)->alpha.setEnabled(checked));
         heading(body,"Shape & outline");
         int savedRound=prefs.getInt(styleKey(v)+"roundness",-1);
@@ -820,7 +827,14 @@ final class RemoteInputOverlay {
         boolean exists=false;
         for(Shortcut m:shortcutModels)if(m.function.equals(VISIBILITY_ACTION)||m.id.equals("eye"))exists=true;
         if(!exists)shortcutModels.add(new Shortcut("eye",VISIBILITY_ACTION,""));
-        prefs.edit().putBoolean(VISIBILITY_MIGRATED,true).putBoolean("style4_eye_override",false).apply();
+        SharedPreferences.Editor migration=prefs.edit().putBoolean(VISIBILITY_MIGRATED,true).putBoolean("style4_eye_override",false);
+        // Old official templates stored a five-row height. The new keyboard stores
+        // a six-row equivalent. Do not rescale experimental Glide templates.
+        if(prefs.contains("kb2_h")&&!prefs.contains("kb13_glide_enabled")&&!prefs.contains(DOUBLE_NUMBERS)){
+            float h=prefs.getFloat("kb2_h",.59f);
+            if(Float.isFinite(h)&&h>0)migration.putFloat("kb2_h",h*6f/5f);
+        }
+        migration.apply();
         saveShortcuts();
     }
     private void readShortcuts(){
@@ -1314,6 +1328,7 @@ final class RemoteInputOverlay {
         Runnable updateRgb=()->{boolean on=useRgb.isChecked();r.setEnabled(on);g.setEnabled(on);b.setEnabled(on);};
         useRgb.setOnCheckedChangeListener((box,on)->updateRgb.run());updateRgb.run();
         SeekBar alpha=slider(body,"Button alpha",255,globalAlpha());
+        description(body,"0 = invisible, 255 = opaque. Buttons with independent transparency use their own value.");
         heading(body,"Shape");
         CheckBox useRound=new CheckBox(game);useRound.setText(tr("Use global rounding"));useRound.setChecked(globalRounding()>=0);body.addView(useRound);
         SeekBar rounding=slider(body,"Corner radius %",100,globalRounding()<0?25:globalRounding());
@@ -1324,6 +1339,7 @@ final class RemoteInputOverlay {
         int outlineRgb=globalOutlineRgb();
         SeekBar or=slider(body,"Red",255,Color.red(outlineRgb)),og=slider(body,"Green",255,Color.green(outlineRgb)),ob=slider(body,"Blue",255,Color.blue(outlineRgb));
         SeekBar outlineAlpha=slider(body,"Outline alpha",255,globalOutlineAlpha());
+        description(body,"This transparency also applies to individual outlines unless they use independent transparency.");
         SeekBar outlineWidth=slider(body,"Width (dp)",12,globalOutlineWidth());
         Runnable updateOutline=()->{
             enabled.setEnabled(useOutline.isChecked());
@@ -1334,7 +1350,7 @@ final class RemoteInputOverlay {
         useOutline.setOnCheckedChangeListener((box,on)->updateOutline.run());enabled.setOnCheckedChangeListener((box,on)->updateOutline.run());updateOutline.run();
         heading(body,"Layout snapping");
         SeekBar snap=slider(body,"Snap unit (dp)",100,snapUnit());
-        TextView hint=new TextView(game);hint.setText(tr("0 = off. Snap anchor-relative X/Y offsets and button width/height while editing. Existing layouts are not rearranged automatically. Screen edges and minimum size take priority."));hint.setTextSize(12);body.addView(hint);
+        description(body,"0 disables snapping. For example, 10 dp moves and resizes buttons in 10 dp steps while editing. Existing positions stay unchanged.");
         new AlertDialog.Builder(game).setTitle(tr("Global Button Settings")).setView(scroll(body)).setPositiveButton(tr("Save"),(d,i)->{
             prefs.edit().putBoolean(GLOBAL_USE_RGB,useRgb.isChecked()).putInt(GLOBAL_RGB,Color.rgb(r.getProgress(),g.getProgress(),b.getProgress()))
                 .putFloat("shortcutAlpha",alpha.getProgress()/255f)
@@ -1350,14 +1366,15 @@ final class RemoteInputOverlay {
     private void globalTextDialog(){
         LinearLayout body=column();
         heading(body,"Label color & opacity");
+        description(body,"Applies to control button labels, not the floating keyboard. Transparency: 0 = invisible, 255 = opaque.");
         int rgb=globalTextRgb();
         SeekBar r=slider(body,"Red",255,Color.red(rgb)),g=slider(body,"Green",255,Color.green(rgb)),b=slider(body,"Blue",255,Color.blue(rgb));
         SeekBar a=slider(body,"Alpha",255,globalTextAlpha());
         CheckBox ignore=keyboardOption(body,"Ignore button opacity",TEXT_IGNORE_ALPHA,true);
+        description(body,"On: only the text transparency setting applies. Off: text also fades with the button background.");
         heading(body,"Typography");
         SeekBar size=slider(body,"Size (sp)",48,globalTextSize());
         CheckBox bold=new CheckBox(game);bold.setText(tr("Bold"));bold.setChecked(globalTextBold());body.addView(bold);
-        TextView hint=new TextView(game);hint.setText(tr("When unchecked, text alpha is multiplied by the button\u0027s actual alpha. Keyboard keys retain their own appearance settings."));hint.setTextSize(12);body.addView(hint);
         new AlertDialog.Builder(game).setTitle(tr("Global Text Settings")).setView(scroll(body)).setPositiveButton(tr("Save"),(d,i)->{
             prefs.edit().putInt(TEXT_RGB,Color.rgb(r.getProgress(),g.getProgress(),b.getProgress())).putInt(TEXT_ALPHA,a.getProgress())
                 .putInt(TEXT_SIZE,Math.max(6,size.getProgress())).putBoolean(TEXT_BOLD,bold.isChecked()).putBoolean(TEXT_IGNORE_ALPHA,ignore.isChecked()).apply();
@@ -1728,7 +1745,7 @@ final class RemoteInputOverlay {
         final SeekBar r,g,b,a;
         final String prefix;
         KeyboardColorEditor(LinearLayout body,String title,String prefix,int rgb,int alpha){
-            this.prefix=prefix;heading(body,title);
+            this.prefix=prefix;if(title!=null)heading(body,title);
             r=slider(body,"Red",255,Color.red(rgb));g=slider(body,"Green",255,Color.green(rgb));
             b=slider(body,"Blue",255,Color.blue(rgb));a=slider(body,"Alpha",255,alpha);
         }
@@ -1771,11 +1788,15 @@ final class RemoteInputOverlay {
         LinearLayout body=column();
         heading(body,"Layout & input");
         CheckBox doubleNumbers=keyboardOption(body,"Two rows of numbers and symbols",DOUBLE_NUMBERS,false);
+        description(body,"Shows a separate symbol row above the number row. When both this and glide are off, the keyboard uses five rows.");
         CheckBox direct=keyboardOption(body,"Direct text input (local Hangul composition)",DIRECT_TEXT,false);
+        description(body,"Sends letters and composed Korean as text, regardless of the PC input language. Shortcuts such as Ctrl+C still send key presses. WASD drag and remote language switching are disabled in this mode.");
         CheckBox winSpace=keyboardOption(body,"Switch remote IME with Win+Space instead of Right Alt","koreanWinSpace",false);
+        description(body,"When direct text is off, the keyboard language button sends Win+Space if checked, or Right Alt if unchecked.");
         CheckBox localKorean=new CheckBox(game);localKorean.setText(tr("Local Korean keyboard"));localKorean.setChecked(korean);body.addView(localKorean);
-        TextView directHint=new TextView(game);directHint.setText(tr("Direct mode sends Unicode text in both languages. Korean is composed locally. Remote IME switching is disabled; shortcuts still use physical keys. Intended for text fields, not games."));directHint.setTextSize(12);body.addView(directHint);
+        description(body,"Changes only the MoonMap keyboard layout, without sending a language-switch key to the PC.");
         heading(body,"Drag input");
+        description(body,"Slide between these keys without lifting your finger to switch the held key.");
         CheckBox wasd=keyboardOption(body,"Enable WASD drag","kb13_drag_wasd",false);
         Runnable updateDirect=()->{winSpace.setEnabled(!direct.isChecked());wasd.setEnabled(!direct.isChecked());};
         direct.setOnCheckedChangeListener((box,on)->updateDirect.run());updateDirect.run();
@@ -1783,37 +1804,42 @@ final class RemoteInputOverlay {
         KeyboardColorEditor background=new KeyboardColorEditor(body,"Keyboard background","kb13_bg",keyboardColor("kb13_bg",0xff1a222d),keyboardAlpha("kb13_bg",prefs.getInt("kb4_bg",217)));
         KeyboardColorEditor key1=new KeyboardColorEditor(body,"Key 1 — Characters & Space","kb13_key1",keyboardColor("kb13_key1",0xff414c5a),keyboardAlpha("kb13_key1",prefs.getInt("kb4_keys",233)));
         KeyboardColorEditor key2=new KeyboardColorEditor(body,"Key 2 — Special keys","kb13_key2",keyboardColor("kb13_key2",0xff303b49),keyboardAlpha("kb13_key2",prefs.getInt("kb4_keys",233)));
-        KeyboardColorEditor textStyle=new KeyboardColorEditor(body,"Keyboard text","kb13_text",keyboardColor(KB_TEXT,Color.WHITE),keyboardAlpha(KB_TEXT,255));
+        heading(body,"Keyboard text");
         CheckBox automatic=keyboardOption(body,"Automatic text color (contrast)",KB_TEXT_AUTO,true);
+        description(body,"Chooses black or white text based on the button color. Turn off to choose your own RGB color.");
+        KeyboardColorEditor textStyle=new KeyboardColorEditor(body,null,"kb13_text",keyboardColor(KB_TEXT,Color.WHITE),keyboardAlpha(KB_TEXT,255));
         Runnable updateTextColor=()->{boolean custom=!automatic.isChecked();textStyle.r.setEnabled(custom);textStyle.g.setEnabled(custom);textStyle.b.setEnabled(custom);};
         automatic.setOnCheckedChangeListener((box,on)->updateTextColor.run());updateTextColor.run();
-        CheckBox ignore=keyboardOption(body,"Ignore key opacity",KB_TEXT_IGNORE_ALPHA,false);
+        CheckBox ignore=keyboardOption(body,"Ignore button opacity",KB_TEXT_IGNORE_ALPHA,false);
+        description(body,"On: only the text transparency setting applies. Off: text also fades with the button background.");
         SeekBar size=slider(body,"Size (sp)",48,prefs.getInt(KB_TEXT_SIZE,16));
         CheckBox bold=keyboardOption(body,"Bold",KB_TEXT_BOLD,false);
         KeyboardOutlineEditor frame=new KeyboardOutlineEditor(body,"Keyboard outer outline",KB_FRAME);
         KeyboardOutlineEditor keyOutline=new KeyboardOutlineEditor(body,"Individual key outlines",KB_KEY_OUTLINE);
         heading(body,"Key feedback");
         CheckBox highlight=keyboardOption(body,"Show typed characters",KEY_PREVIEW_ENABLED,true);
-        TextView hint=new TextView(game);hint.setText(tr("Shows recent characters above the keyboard. WASD previews are hidden when WASD drag input is enabled."));hint.setTextSize(12);body.addView(hint);
+        description(body,"Briefly shows the letters, numbers and symbols you type above the keyboard. WASD previews are hidden while WASD drag input is used.");
         heading(body,"Modifier toggle mode");
+        description(body,"Checked: tap once to hold the key, tap again to release it. Unchecked: the key is held only while touched.");
         CheckBox ctrl=keyboardOption(body,"Ctrl","kb13_toggle_ctrl",true);
         CheckBox shift=keyboardOption(body,"Shift","kb13_toggle_shift",true);
         CheckBox alt=keyboardOption(body,"Alt","kb13_toggle_alt",true);
         CheckBox autoRelease=keyboardOption(body,"Auto-release toggled modifiers",AUTO_RELEASE_MODIFIERS,true);
-        TextView autoHint=new TextView(game);autoHint.setText(tr("Release toggled Ctrl, Shift and Alt when another key is released. Other toggle keys do not trigger this."));autoHint.setTextSize(12);body.addView(autoHint);
+        description(body,"Releases latched Ctrl, Shift and Alt after you lift a normal key. Tapping another modifier toggle does not release them.");
         heading(body,"Glide typing — Powered by FUTO Swipe");
         CheckBox glide=keyboardOption(body,"Enable English glide typing", "kb13_glide_enabled",false);
+        description(body,"Slide across letters to enter an English word. When glide is active, it takes priority over WASD drag. Turn glide off for games.");
         CheckBox livePreview=keyboardOption(body,"Live suggestions while gliding", "kb13_glide_live",true);
         CheckBox autoCommit=keyboardOption(body,"Automatically enter first candidate", "kb13_glide_auto",true);
+        TextView commitHint=description(body,"On: releasing your finger enters the top suggestion. Off: tap a suggestion to enter it. Tap a different suggestion to replace the last word before moving the PC text cursor.");
         CheckBox autoSpace=keyboardOption(body,"Append space after glide", "kb13_glide_space",false);
         CheckBox coding=keyboardOption(body,"Include C# / Unity dictionary", "kb13_glide_code",true);
         CheckBox english=keyboardOption(body,"Include general English dictionary", "kb13_glide_english",true);
         Button dictionary=new Button(game);dictionary.setText(tr("Edit custom glide dictionary"));body.addView(dictionary);
         dictionary.setOnClickListener(v->editGlideDictionary());
-        TextView glideHint=new TextView(game);glideHint.setText(tr("Swipe letters; tap the candidate bar to correct the last word. Glide overrides WASD drag while enabled in English. Turn it off for games. Correction assumes the remote caret has not moved."));glideHint.setTextSize(12);body.addView(glideHint);
         Runnable updateGlide=()->{boolean enabled=glide.isChecked();
-            for(View child:new View[]{livePreview,autoCommit,autoSpace,coding,english,dictionary,glideHint})child.setEnabled(enabled);
-            glideHint.setAlpha(enabled?1f:.5f);
+            for(View child:new View[]{livePreview,autoCommit,autoSpace,coding,english,dictionary,commitHint})child.setEnabled(enabled);
+            commitHint.setAlpha(enabled?1f:.5f);
         };
         glide.setOnCheckedChangeListener((box,on)->updateGlide.run());updateGlide.run();
         new AlertDialog.Builder(game).setTitle(tr("Keyboard Settings")).setView(scroll(body)).setPositiveButton(tr("Save"),(d,i)->{

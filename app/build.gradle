@@ -104,8 +104,8 @@ android {
         minSdk 24
         targetSdk 36
 
-        versionName "12.2"
-        versionCode = 316
+        versionName "1.1.0"
+        versionCode = 317
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'
@@ -176,16 +176,16 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix ".remoteinput.glide"
-            resValue "string", "app_label", "MoonMap Glide"
-            resValue "string", "app_label_root", "MoonMap Glide (Root)"
+            applicationIdSuffix ".remoteinput"
+            resValue "string", "app_label", "MoonMap"
+            resValue "string", "app_label_root", "MoonMap (Root)"
         }
         release {
             // Keep the fork's own application ID and preserve upgrades from custom debug builds.
             // Never publish using Moonlight's official application ID.
-            applicationIdSuffix ".remoteinput.glide"
-            resValue "string", "app_label", "MoonMap Glide"
-            resValue "string", "app_label_root", "MoonMap Glide (Root)"
+            applicationIdSuffix ".remoteinput"
+            resValue "string", "app_label", "MoonMap"
+            resValue "string", "app_label_root", "MoonMap (Root)"
             debuggable false
 
             minifyEnabled true
