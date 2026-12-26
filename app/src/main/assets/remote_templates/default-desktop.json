@@ -27,7 +27,7 @@
     "kb2_h": 0.5833333,
     "kb2_x": 0.5351315,
     "kb2_y": 0.81878895,
-    "shortcutModels5": "[{\"id\":\"shortcut0\",\"function\":\"Esc\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"shortcut_d0957abe-5d11-453e-be22-96538f97fe33\",\"function\":\"LMB\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"shortcut_f49ae99f-1e27-4cb8-ad0c-bf401b0d85cf\",\"function\":\"RMB\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"joystick_151eacae-7472-4115-ad19-d3ad03c4c4ef\",\"function\":\"\",\"label\":\"Wheel\",\"type\":\"round\",\"directions\":[\"Wheel up\",\"Wheel left\",\"Wheel down\",\"Wheel right\"],\"centerEnabled\":true,\"center\":\"MMB\",\"zone\":false,\"zoneStickSize\":120,\"speed\":600,\"wheelSpeed\":1200,\"deadzone\":0,\"deadzone12\":true},{\"id\":\"shortcut_9f9a1cc4-fd5f-4113-8c26-44e9c6d69af7\",\"function\":\"Template:default-xbox\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753\",\"function\":\"\",\"label\":\"Mouse Zone\",\"type\":\"round\",\"directions\":[\"Mouse up\",\"Mouse left\",\"Mouse down\",\"Mouse right\"],\"centerEnabled\":true,\"center\":\"LMB\",\"zone\":true,\"zoneStickSize\":120,\"speed\":600,\"wheelSpeed\":600,\"deadzone\":0,\"deadzone12\":true}]",
+    "shortcutModels5": "[{\"id\":\"shortcut0\",\"function\":\"Esc\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"shortcut_d0957abe-5d11-453e-be22-96538f97fe33\",\"function\":\"LMB\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"shortcut_f49ae99f-1e27-4cb8-ad0c-bf401b0d85cf\",\"function\":\"RMB\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"joystick_151eacae-7472-4115-ad19-d3ad03c4c4ef\",\"function\":\"\",\"label\":\"Wheel\",\"type\":\"round\",\"directions\":[\"Wheel up\",\"Wheel left\",\"Wheel down\",\"Wheel right\"],\"centerEnabled\":true,\"center\":\"MMB\",\"zone\":false,\"zoneStickSize\":120,\"speed\":600,\"wheelSpeed\":1200,\"deadzone\":0,\"deadzone12\":true},{\"id\":\"shortcut_9f9a1cc4-fd5f-4113-8c26-44e9c6d69af7\",\"function\":\"Template:default-xbox\",\"label\":\"\",\"type\":\"button\"},{\"id\":\"joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753\",\"function\":\"\",\"label\":\"Mouse Zone\",\"type\":\"round\",\"directions\":[\"Mouse up\",\"Mouse left\",\"Mouse down\",\"Mouse right\"],\"centerEnabled\":true,\"center\":\"LMB\",\"zone\":true,\"zoneStickSize\":120,\"speed\":600,\"wheelSpeed\":600,\"deadzone\":0,\"deadzone12\":true},{\"id\":\"eye\",\"function\":\"Visibility\",\"label\":\"\",\"type\":\"button\"}]",
     "anchor11_eye_point": 5,
     "anchor11_eye_x": 0,
     "anchor11_eye_y": 0,
@@ -120,7 +120,7 @@
     "size3_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753h": 244,
     "style4_eye_rgb": -14537673,
     "style4_eye_roundness": 25,
-    "style4_eye_override": true,
+    "style4_eye_override": false,
     "style4_eye_outline": false,
     "style4_eye_outlineRgb": -1,
     "style4_eye_a": 255,
@@ -199,6 +199,15 @@
     "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_outlineOverride": false,
     "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_outlineA": 255,
     "style4_joystick_285f837f-bb34-4979-9d7b-dd2fc67e5753_outlineWidth": 2,
-    "kb13_toggle_auto_release": true
+    "kb13_toggle_auto_release": true,
+    "visibilityButtonMigrated": true,
+    "kb13_double_numbers": false,
+    "kb13_direct_text": false,
+    "kb13_glide_enabled": false,
+    "kb13_glide_live": true,
+    "kb13_glide_auto": true,
+    "kb13_glide_space": false,
+    "kb13_glide_code": true,
+    "kb13_glide_english": true
   }
 }
