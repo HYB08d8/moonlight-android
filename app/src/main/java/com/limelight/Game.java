@@ -10,16 +10,29 @@ import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-public final class Game extends Activity implements BluetoothProfile.ServiceListener {
-    private final Reports r=new Reports();
+public final class Game extends Activity implements ServiceConnection {
+    private Reports r=new Reports();
     private BluetoothAdapter adapter;
-    private BluetoothHidDevice hid;
-    private BluetoothDevice host;
-    private boolean ready, registering, binding, active;
+    private HidService service;
+    boolean active;
+    private boolean bound;
+    @Override public void onServiceConnected(ComponentName name,IBinder binder){
+        service=((HidService.Local)binder).get();
+        r=service.r;
+        service.attach(this);
+        if(active)start();
+    }
+    @Override public void onServiceDisconnected(ComponentName name){
+        service=null;r=new Reports();clearInput();show("연결 끊김");
+    }
+    @Override protected void onDestroy(){
+        if(service!=null)service.detach(this);
+        if(bound)unbindService(this);
+        service=null;
+        super.onDestroy();
+    }
     private RemoteInputOverlay overlay;
     private TextView status;
-    private long lastFailure;
-    private final Handler main=new Handler(Looper.getMainLooper());
     private static final String CONNECT=android.Manifest.permission.BLUETOOTH_CONNECT;
 
     @Override public void onCreate(Bundle b){
@@ -39,7 +52,11 @@ public final class Game extends Activity implements BluetoothProfile.ServiceList
         root.addView(status,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
         overlay=new RemoteInputOverlay(this,root,this::key,this::release);
         adapter=getSystemService(BluetoothManager.class).getAdapter();
-        if(!allowed()) requestPermissions(new String[]{CONNECT},1);
+        bound=bindService(new Intent(this,HidService.class),this,BIND_AUTO_CREATE);
+        if(Build.VERSION.SDK_INT>=33&&b==null&&!getPreferences(0).getBoolean("asked",false)){
+            getPreferences(0).edit().putBoolean("asked",true).apply();
+            requestPermissions(new String[]{CONNECT,android.Manifest.permission.POST_NOTIFICATIONS},1);
+        }else if(!allowed())requestPermissions(new String[]{CONNECT},1);
     }
     boolean allowed(){return Build.VERSION.SDK_INT<31||checkSelfPermission(CONNECT)==PackageManager.PERMISSION_GRANTED;}
     @Override public void onWindowFocusChanged(boolean focused){
@@ -58,47 +75,14 @@ public final class Game extends Activity implements BluetoothProfile.ServiceList
         if(active)start();
     }
     void show(String msg){ status.setText("Bluetooth  ·  "+msg); }
-    void start(){
-        if(adapter==null){show("지원되지 않는 기기");return;}
-        if(!allowed()){show("근처 기기 권한 필요");return;}
-        if(!adapter.isEnabled()){show("블루투스 켜기");return;}
-        if(hid==null){
-            if(!binding){
-                show("HID 준비 중");
-                binding=adapter.getProfileProxy(this,this,BluetoothProfile.HID_DEVICE);
-                if(!binding)show("HID 기기 프로필 사용 불가");
-            }
-        }else if(!ready&&!registering){
-            BluetoothHidDeviceAppSdpSettings info=new BluetoothHidDeviceAppSdpSettings(
-                "BlueMap","Keyboard, mouse and gamepad","BlueMap",
-                BluetoothHidDevice.SUBCLASS1_COMBO,Reports.descriptor());
-            registering=hid.registerApp(info,null,null,getMainExecutor(),callback);
-            show(registering?"등록 중":"등록 실패 · 눌러서 재시도");
-        }
-    }
-    @Override public void onServiceConnected(int p,BluetoothProfile proxy){
-        binding=false;
-        if(isDestroyed()){adapter.closeProfileProxy(p,proxy);return;}
-        hid=(BluetoothHidDevice)proxy;
-        if(active)start();
-    }
-    @Override public void onServiceDisconnected(int p){
-        hid=null;host=null;binding=ready=registering=false;release();show("연결 끊김 · 재시도");
-    }
-    @Override protected void onDestroy(){
-        if(hid!=null){
-            if(allowed()&&(ready||registering))hid.unregisterApp();
-            adapter.closeProfileProxy(BluetoothProfile.HID_DEVICE,hid);
-            hid=null;
-        }
-        super.onDestroy();
-    }
+    void start(){if(service!=null)service.start();}
     void devices(){
         release();
         if(adapter==null)return;
         if(!allowed()){requestPermissions(new String[]{CONNECT},1);return;}
         if(!adapter.isEnabled()){settings();return;}
-        if(!ready){start();return;}
+        if(service==null||!service.ready){start();return;}
+        BluetoothDevice host=service.host;
         ArrayList<BluetoothDevice> bonded=new ArrayList<>(adapter.getBondedDevices());
         ArrayList<String> items=new ArrayList<>();
         if(host!=null)items.add("연결 해제 · "+host.getName());
@@ -107,53 +91,15 @@ public final class Game extends Activity implements BluetoothProfile.ServiceList
         new AlertDialog.Builder(this).setTitle("BlueMap · 태블릿 선택")
           .setItems(items.toArray(new String[0]),(d,i)->{
               if(i==items.size()-1){settings();return;}
-              if(!ready||hid==null)return;
-              if(host!=null){hid.disconnect(host);return;}
-              if(i<bonded.size())show(hid.connect(bonded.get(i))?"연결 중":"연결 실패");
+              if(service==null||!service.ready||service.host!=host)return;
+              if(host!=null){service.disconnect();return;}
+              if(i<bonded.size())service.connect(bonded.get(i));
           }).setNegativeButton("닫기",null).show();
     }
     void settings(){startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS));}
-    private final BluetoothHidDevice.Callback callback=new BluetoothHidDevice.Callback(){
-        @Override public void onAppStatusChanged(BluetoothDevice plugged,boolean registered){
-            if(hid==null)return;
-            registering=false; ready=registered;
-            if(!ready){host=null;release();show("등록 해제 · 재시도");return;}
-            List<BluetoothDevice> connected=hid.getConnectedDevices();
-            if(!connected.isEmpty()) connected(connected.get(0));
-            else show("태블릿 선택");
-        }
-        @Override public void onConnectionStateChanged(BluetoothDevice device,int state){
-            if(hid==null)return;
-            if(state==BluetoothProfile.STATE_CONNECTED)connected(device);
-            else if(state==BluetoothProfile.STATE_DISCONNECTED&&(host==null||device.equals(host))){
-                host=null;release();show("태블릿 선택");
-            }
-        }
-        @Override public void onGetReport(BluetoothDevice d,byte type,byte id,int size){
-            if(hid==null)return;
-            byte[] data=null;
-            if(type==BluetoothHidDevice.REPORT_TYPE_INPUT)
-                data=id==1?r.keyboard():id==2?r.pointer(0,0,0,0):id==3?r.pad:null;
-            if(type==BluetoothHidDevice.REPORT_TYPE_OUTPUT&&id==1)data=new byte[1];
-            if(data==null)hid.reportError(d,BluetoothHidDevice.ERROR_RSP_INVALID_RPT_ID);
-            else hid.replyReport(d,type,id,data);
-        }
-    };
-    void connected(BluetoothDevice d){
-        host=d;release();show(d.getName()+" · 연결됨");
-    }
-    boolean send(int id,byte[] data){
-        if(host==null||hid==null||!allowed())return false;
-        if(hid.sendReport(host,id,data))return true;
-        if(SystemClock.elapsedRealtime()-lastFailure>2000){
-            show("전송 실패 · 연결 확인");lastFailure=SystemClock.elapsedRealtime();
-        }
-        return false;
-    }
-    void release(){
-        overlay.releaseAll();r.reset();
-        send(1,r.keyboard());send(2,r.pointer(0,0,0,0));send(3,r.pad);
-    }
+    boolean send(int id,byte[] data){return service!=null&&service.send(id,data);}
+    void clearInput(){if(overlay!=null)overlay.releaseAll();r.reset();}
+    void release(){if(service!=null)service.release();else clearInput();}
     void key(int k,boolean down){
         if(k<=-101&&k>=-117){
             r.button(-101-k,down);send(3,r.pad);
@@ -182,7 +128,7 @@ public final class Game extends Activity implements BluetoothProfile.ServiceList
         }
     }
     boolean sendOverlayText(String s){
-        if(host==null||!r.keys.isEmpty())return false;
+        if(service==null||service.host==null||!r.keys.isEmpty())return false;
         String plain="abcdefghijklmnopqrstuvwxyz1234567890\n\u001b\b\t -=[]\\#;'`,./";
         String shifted="ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()     _+{}|~:\"~<>?";
         for(char c:s.toCharArray())if(plain.indexOf(c)<0&&shifted.indexOf(c)<0)return false;
