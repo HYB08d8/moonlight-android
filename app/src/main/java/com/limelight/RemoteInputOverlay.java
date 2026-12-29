@@ -59,7 +59,7 @@ final class RemoteInputOverlay {
     private static final String VISIBILITY_MIGRATED="visibilityButtonMigrated";
     private static final String DOUBLE_NUMBERS="kb13_double_numbers", DIRECT_TEXT="kb13_direct_text";
     private static final String SETTINGS_ENGLISH="settingsEnglish";
-    private boolean directText(){return prefs.getBoolean(DIRECT_TEXT,false);}
+    private boolean directText(){return false;}
     private boolean expandedKeyboard(){return prefs.getBoolean(DOUBLE_NUMBERS,false)||prefs.getBoolean("kb13_glide_enabled",false);}
     private String tr(String text){return prefs.getBoolean(SETTINGS_ENGLISH,false)?text:RemoteInputStrings.ko(text);}
     private String[] tr(String[] values){String[] out=values.clone();for(int i=0;i<out.length;i++)out[i]=tr(out[i]);return out;}
@@ -745,6 +745,7 @@ final class RemoteInputOverlay {
     private static final String[] WHEEL_KEYS={"Scroll Up","Scroll Down","Scroll Left","Scroll Right"};
     private static final String[] XBOX_KEYS={"Xbox A","Xbox B","Xbox X","Xbox Y","Xbox LB","Xbox RB","Xbox Up","Xbox Left","Xbox Down","Xbox Right","Xbox Start","Xbox Back","Xbox L3","Xbox R3","Xbox Guide","Xbox LT","Xbox RT"};
     private static int key(String s) {
+        if(s.matches("F(1[3-9]|2[0-4])"))return 1000+Integer.parseInt(s.substring(1));
         for(int i=0;i<XBOX_KEYS.length;i++)if(XBOX_KEYS[i].equalsIgnoreCase(s))return -101-i;
         switch(s.toUpperCase(java.util.Locale.ROOT)) {
             case "MOUSELEFT":case "LMB":case "MOUSE1":return -11;
@@ -1271,7 +1272,7 @@ final class RemoteInputOverlay {
             "Global Button Settings","Global Text Settings","Keyboard Settings","Volume Button Mouse: "+(prefs.getBoolean("volumeMouse",true)?"ON":"OFF"),
             "Settings language: "+(prefs.getBoolean(SETTINGS_ENGLISH,false)?"English":"한국어")};
         LinearLayout body=column();
-        AlertDialog dialog=new AlertDialog.Builder(game).setTitle(tr("Remote Input Settings")).setView(scroll(body)).setNegativeButton(tr("Close"),null).create();
+        AlertDialog dialog=new AlertDialog.Builder(game).setTitle("BlueMap").setNeutralButton("Bluetooth",(d,i)->game.devices()).setView(scroll(body)).setNegativeButton(tr("Close"),null).create();
         for(int i=0;i<options.length;i++){
             if(i==0)heading(body,"Templates");
             else if(i==1)heading(body,"Add controls");
@@ -1771,7 +1772,7 @@ final class RemoteInputOverlay {
         LinearLayout body=column();
         heading(body,"Layout & input");
         CheckBox doubleNumbers=keyboardOption(body,"Two rows of numbers and symbols",DOUBLE_NUMBERS,false);
-        CheckBox direct=keyboardOption(body,"Direct text input (local Hangul composition)",DIRECT_TEXT,false);
+        CheckBox direct=keyboardOption(body,"Direct text input (local Hangul composition)",DIRECT_TEXT,false);direct.setChecked(false);direct.setVisibility(View.GONE);
         CheckBox winSpace=keyboardOption(body,"Switch remote IME with Win+Space instead of Right Alt","koreanWinSpace",false);
         CheckBox localKorean=new CheckBox(game);localKorean.setText(tr("Local Korean keyboard"));localKorean.setChecked(korean);body.addView(localKorean);
         TextView directHint=new TextView(game);directHint.setText(tr("Direct mode sends Unicode text in both languages. Korean is composed locally. Remote IME switching is disabled; shortcuts still use physical keys. Intended for text fields, not games."));directHint.setTextSize(12);body.addView(directHint);
