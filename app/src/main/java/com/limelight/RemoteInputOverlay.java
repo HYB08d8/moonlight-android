@@ -580,11 +580,27 @@ final class RemoteInputOverlay {
         int[] pos=new int[2];layer.getLocationOnScreen(pos);
         return e.getRawY()-e.getY(0)+e.getY(i)-pos[1];
     }
+    boolean ownsWideKey(float x,float y){
+        if(!keyboard.split||keyboard.getVisibility()!=View.VISIBLE)return false;
+        for(int i=layer.getChildCount()-1;i>=0;i--){
+            View v=layer.getChildAt(i);
+            if(v.getVisibility()!=View.VISIBLE||x<v.getX()||y<v.getY()||
+                    x>=v.getX()+v.getWidth()||y>=v.getY()+v.getHeight())continue;
+            if(v==keyboard)return !keyboard.inGap(x-v.getX(),y-v.getY());
+            if(controls.contains(v)||v.isClickable())return false;
+        }
+        return false;
+    }
+    void deliverWideKeys(MotionEvent e){
+        if(keyboard.getVisibility()!=View.VISIBLE)return;
+        e.offsetLocation(-keyboard.getX(),-keyboard.getY());
+        keyboard.onTouchEvent(e);
+    }
     private View editHit(float x,float y){
         for(int i=layer.getChildCount()-1;i>=0;i--){
             View v=layer.getChildAt(i);
             if(v.getVisibility()!=View.VISIBLE||x<v.getX()||y<v.getY()||x>=v.getX()+v.getWidth()||y>=v.getY()+v.getHeight())continue;
-            if(v==keyboard)return null;
+            if(v==keyboard){if(keyboard.inGap(x-v.getX(),y-v.getY()))continue;return null;}
             if(controls.contains(v))return v;
         }
         return null;
@@ -1888,6 +1904,10 @@ final class RemoteInputOverlay {
             KeyCell(String n,String s,int k,RectF r,RectF hit){this(n,s,k,r,hit,false);}
             KeyCell(String n,String s,int k,RectF r,RectF hit,boolean symbol){normal=n;shifted=s;code=k;box=r;hitBox=hit;this.symbol=symbol;key1=symbol||n.equals("Space")||(n.length()==1&&k>0&&k!=KeyEvent.KEYCODE_DPAD_UP&&k!=KeyEvent.KEYCODE_DPAD_DOWN&&k!=KeyEvent.KEYCODE_DPAD_LEFT&&k!=KeyEvent.KEYCODE_DPAD_RIGHT);}
         }
+        @Override public boolean dispatchTouchEvent(MotionEvent e){
+            // Wide keys have their own pointer stream. Let the layer target views below the gap.
+            return !split&&super.dispatchTouchEvent(e);
+        }
         Keyboard(){super(game);setFocusable(false);setClickable(true);setContentDescription("Floating remote keyboard");}
         private final class KeyPreview {
             final String label;final long time;
@@ -1968,20 +1988,18 @@ final class RemoteInputOverlay {
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){super.onSizeChanged(w,h,ow,oh);resetGlide();invalidateCorrection();layoutKeys();}
         private static final float KEYBOARD_UNITS=15.25f;
         private boolean split;
-        private float halfWidth, rightStart;
-        private static final float NUMBER_CUT=6.25f, LOWER_CUT=7.25f;
-
-        // Map the original key units into equal left/right panels. The arrow
-        // rows share a cut so that Up and Down stay in the same column.
-        private float edge(float u,float cut,boolean right){
-            if(!split)return getWidth()*u/KEYBOARD_UNITS;
-            return right?rightStart+halfWidth*(u-cut)/(KEYBOARD_UNITS-cut):halfWidth*u/cut;
+        private float halfWidth,rightStart,unitWide,centerGapPx;
+        private static final float NUMBER_CUT=6.75f, LOWER_CUT=7.25f;
+        private float wideEdge(float u,boolean right){
+            return u*unitWide+(right?centerGapPx:0);
         }
+        private float spaceReach(){return Math.min(unitWide*.45f,centerGapPx*.18f);}
         private void layoutKeys(){
             split=prefs.getBoolean(WIDE_LAYOUT,false);
-            float fraction=split?clamp(prefs.getInt(WIDE_GAP,20),0,40)/100f:0;
-            halfWidth=getWidth()*(1-fraction)/2f;
-            rightStart=getWidth()-halfWidth;
+            centerGapPx=split?getWidth()*(clamp(prefs.getInt(WIDE_GAP,20),0,40)/100f):0;
+            unitWide=(getWidth()-centerGapPx)/15f;
+            halfWidth=wideEdge(NUMBER_CUT,false);
+            rightStart=wideEdge(NUMBER_CUT,true);
             cells.clear();glideBar=expandedKeyboard()?getHeight()/6f:0;
             float h=(getHeight()-glideBar)/5f;
             if(h<=0||getWidth()<=0)return;
@@ -2004,15 +2022,15 @@ final class RemoteInputOverlay {
                 new String[]{"Ctrl","Win","Alt","Space","한/영","←","↓","→"},
                 new float[]{1.25f,1.25f,1.25f,5.75f,1.25f,1.5f,1.5f,1.5f});
         }
-        private float stripStart(){return edge(1.25f,NUMBER_CUT,false);}
-        private float stripEnd(){return edge(KEYBOARD_UNITS-2f,NUMBER_CUT,true);}
+        private float stripStart(){return split?unitWide*1.75f:getWidth()*1.25f/KEYBOARD_UNITS;}
+        private float stripEnd(){return split?wideEdge(13.25f,true):getWidth()*(KEYBOARD_UNITS-2f)/KEYBOARD_UNITS;}
         private boolean topGrip(float x,float y){float g=Math.min(grip(),stripStart());return x>=0&&x<g&&y>=0&&y<Math.min(g,glideBar>0?glideBar:getHeight()/5f);}
         private void layoutSymbolKeys(){
             String base="1234567890-=", symbols="!@#$%^&*()_+";
             float unit=getWidth()/KEYBOARD_UNITS;
             float gap=Math.min(dp(1),Math.min(unit,glideBar)*.08f);
             for(int i=0;i<symbols.length();i++){
-                float left=edge(1.25f+i,NUMBER_CUT,i>=5),right=edge(2.25f+i,NUMBER_CUT,i>=5);
+                float left=numberEdge(i,i>=5),right=numberEdge(i+1,i>=5);
                 String label=String.valueOf(symbols.charAt(i));
                 cells.add(new KeyCell(label,label,key(String.valueOf(base.charAt(i))),
                     new RectF(left+gap,gap,right-gap,glideBar-gap),
@@ -2058,12 +2076,23 @@ final class RemoteInputOverlay {
                 case "↓":return KeyEvent.KEYCODE_DPAD_DOWN;case "→":return KeyEvent.KEYCODE_DPAD_RIGHT;
                 case "한/영":return -2;default:return key(s);}
         }
+        // The 10 digits and every letter share the same pitch, on both sides.
+        private float numberEdge(int i,boolean right){
+            if(!split)return getWidth()*(1.25f+i)/KEYBOARD_UNITS;
+            return wideEdge(1.75f+Math.min(10,i)+Math.max(0,i-10)*.75f,right);
+        }
         private void row(float y,float h,String[] labels,String[] shifted,float[] weights){
-            float cut=LOWER_CUT;
-            if(!labels[0].equals("Ctrl")){
-                cut=0;
-                for(int i=0;i<6;i++)cut+=weights[i];
+            boolean bottomRow=labels[0].equals("Ctrl");
+            if(split){
+                switch(labels[0]){
+                    case "Esc":weights=new float[]{1.75f,1,1,1,1,1,1,1,1,1,1,.75f,.75f,1.75f};break;
+                    case "Tab":weights=new float[]{1.75f,1,1,1,1,1,1,1,1,1,1,.8125f,.8125f,.8125f,.8125f};break;
+                    case "Caps":weights=new float[]{2.25f,1,1,1,1,1,1,1,1,1,1,1,1.75f};break;
+                    case "Shift":weights=new float[]{2.25f,1,1,1,1,1,1,1,1,1,1,1.375f,1.375f};break;
+                    case "Ctrl":weights=new float[]{1.25f,1.25f,1.25f,5.875f,1.25f,1.375f,1.375f,1.375f};break;
+                }
             }
+            float cut=(labels[0].equals("Esc")||labels[0].equals("Tab"))?NUMBER_CUT:LOWER_CUT;
             float u=0;
             for(int i=0;i<labels.length;i++){
                 float end=u+weights[i];
@@ -2071,16 +2100,24 @@ final class RemoteInputOverlay {
                     float top=glideBar+y;
                     if(y==0&&(labels[i].equals("Esc")||labels[i].equals("<-")))top=0;
                     float bottom=glideBar+y+h;
-                    if(split&&u<cut&&end>cut){
-                        // Both halves of Space send the same key code.
-                        addCell(labels[i],shifted[i],edge(u,cut,false),halfWidth,top,bottom,h);
-                        addCell(labels[i],shifted[i],rightStart,edge(end,cut,true),top,bottom,h);
+                    if(split&&bottomRow&&i==3){
+                        addCell(labels[i],shifted[i],wideEdge(u,false),wideEdge(cut,false)+spaceReach(),top,bottom,h);
+                        addCell(labels[i],shifted[i],wideEdge(cut,true)-spaceReach(),wideEdge(end,true),top,bottom,h);
                     }else{
-                        addCell(labels[i],shifted[i],edge(u,cut,u>=cut),edge(end,cut,u>=cut),top,bottom,h);
+                        float left=split?wideEdge(u,u>=cut):getWidth()*u/KEYBOARD_UNITS;
+                        float right=split?wideEdge(end,u>=cut):getWidth()*end/KEYBOARD_UNITS;
+                        addCell(labels[i],shifted[i],left,right,top,bottom,h);
                     }
                 }
                 u=end;
             }
+        }
+        boolean inGap(float x,float y){
+            if(!split||y<0||y>=getHeight())return false;
+            float h=(getHeight()-glideBar)/5f;
+            float cut=y<glideBar+2*h?NUMBER_CUT:LOWER_CUT;
+            float reach=y>=glideBar+4*h?spaceReach():0;
+            return x>=wideEdge(cut,false)+reach&&x<wideEdge(cut,true)-reach;
         }
         private void addCell(String label,String shifted,float left,float right,float top,float bottom,float h){
             float gap=Math.min(dp(1),Math.min(getWidth()/KEYBOARD_UNITS,h)*.08f);
@@ -2102,8 +2139,13 @@ final class RemoteInputOverlay {
         @Override protected void onDraw(Canvas c){
             p.setStyle(Paint.Style.FILL);p.setColor(withAlpha(keyboardColor("kb13_bg",0xff1a222d),keyboardAlpha("kb13_bg",prefs.getInt("kb4_bg",217))));
             if(split){
-                c.drawRoundRect(0,glideBar,halfWidth,getHeight(),dp(6),dp(6),p);
-                c.drawRoundRect(rightStart,glideBar,getWidth(),getHeight(),dp(6),dp(6),p);
+                float band=(getHeight()-glideBar)/5f;
+                for(int i=0;i<3;i++){
+                    float y0=glideBar+2*i*band,y1=i==2?getHeight():y0+2*band;
+                    float cut=i==0?NUMBER_CUT:LOWER_CUT,reach=i==2?spaceReach():0;
+                    c.drawRoundRect(0,y0,wideEdge(cut,false)+reach,y1,dp(4),dp(4),p);
+                    c.drawRoundRect(wideEdge(cut,true)-reach,y0,getWidth(),y1,dp(4),dp(4),p);
+                }
             }else c.drawRoundRect(0,glideBar,getWidth(),getHeight(),dp(6),dp(6),p);
             // Read each color once per frame, not once per key.
             int fallback=prefs.getInt("kb4_keys",233);

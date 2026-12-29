@@ -38,7 +38,7 @@ public final class Game extends Activity implements ServiceConnection {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        FrameLayout root=new FrameLayout(this);
+        ControlLayer root=new ControlLayer(this);
         root.setBackgroundColor(0xff10171f);
         setContentView(root);
         View track=new View(this);
@@ -51,6 +51,7 @@ public final class Game extends Activity implements ServiceConnection {
         status.setOnClickListener(v->devices());
         root.addView(status,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
         overlay=new RemoteInputOverlay(this,root,this::key,this::release);
+        root.overlay=overlay;
         adapter=getSystemService(BluetoothManager.class).getAdapter();
         bound=bindService(new Intent(this,HidService.class),this,BIND_AUTO_CREATE);
         if(Build.VERSION.SDK_INT>=33&&b==null&&!getPreferences(0).getBoolean("asked",false)){
