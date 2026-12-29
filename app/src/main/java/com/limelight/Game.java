@@ -42,7 +42,7 @@ public final class Game extends Activity implements ServiceConnection {
         root.setBackgroundColor(0xff10171f);
         setContentView(root);
         View track=new View(this);
-        track.setOnTouchListener(new Track());
+        track.setOnTouchListener(trackInput);
         root.addView(track,new FrameLayout.LayoutParams(-1,-1));
         status=new TextView(this);
         status.setTextColor(0xff9cead6);
@@ -98,7 +98,7 @@ public final class Game extends Activity implements ServiceConnection {
     }
     void settings(){startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS));}
     boolean send(int id,byte[] data){return service!=null&&service.send(id,data);}
-    void clearInput(){if(overlay!=null)overlay.releaseAll();r.reset();}
+    void clearInput(){trackInput.cancel();if(overlay!=null)overlay.releaseAll();r.reset();}
     void release(){if(service!=null)service.release();else clearInput();}
     void key(int k,boolean down){
         if(k<=-101&&k>=-117){
@@ -155,18 +155,52 @@ public final class Game extends Activity implements ServiceConnection {
         }
         return super.dispatchKeyEvent(e);
     }
+    private final Track trackInput=new Track();
     private final class Track implements View.OnTouchListener {
-        float x,y;boolean tap;
+        private int owner=MotionEvent.INVALID_POINTER_ID;
+        private float x,y;
+        private boolean tap;
+        private long pressedAt;
+        void cancel(){owner=MotionEvent.INVALID_POINTER_ID;tap=false;}
+
         @Override public boolean onTouch(View v,MotionEvent e){
-            int a=e.getActionMasked();
-            if(a==0){x=e.getX();y=e.getY();tap=true;}
-            else if(a==MotionEvent.ACTION_MOVE){
-                int dx=(int)(e.getX()-x),dy=(int)(e.getY()-y);
-                if(tap&&Math.hypot(dx,dy)<ViewConfiguration.get(Game.this).getScaledTouchSlop())return true;
-                tap=false;sendOverlayMotion(dx,dy,0,0);x+=dx;y+=dy;
-            }else if(a==1&&tap&&e.getEventTime()-e.getDownTime()<300&&(r.mouse&1)==0){
-                key(-11,true);key(-11,false);
-            }else tap=false;
+            int action=e.getActionMasked();
+            switch(action){
+                case MotionEvent.ACTION_DOWN:
+                    owner=e.getPointerId(0);
+                    x=e.getX(0);y=e.getY(0);
+                    pressedAt=e.getEventTime();
+                    tap=true;
+                    break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    // Suppress accidental clicks without changing the movement origin.
+                    tap=false;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if(owner==MotionEvent.INVALID_POINTER_ID)break;
+                    int index=e.findPointerIndex(owner);
+                    if(index<0){cancel();break;}
+                    int dx=(int)(e.getX(index)-x),dy=(int)(e.getY(index)-y);
+                    if(tap&&Math.hypot(dx,dy)<ViewConfiguration.get(Game.this).getScaledTouchSlop())break;
+                    tap=false;
+                    if(dx!=0||dy!=0)sendOverlayMotion(dx,dy,0,0);
+                    x+=dx;y+=dy;
+                    break;
+                case MotionEvent.ACTION_POINTER_UP:
+                    // Never transfer control to a finger already resting on the pad.
+                    if(e.getPointerId(e.getActionIndex())==owner)cancel();
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if(tap&&e.getPointerId(0)==owner&&e.getEventTime()-pressedAt<300
+                            &&((r.mouse|r.volume)&1)==0){
+                        key(-11,true);key(-11,false);
+                    }
+                    cancel();
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    cancel();
+                    break;
+            }
             return true;
         }
     }
