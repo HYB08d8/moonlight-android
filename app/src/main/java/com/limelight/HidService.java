@@ -7,8 +7,14 @@ import android.content.pm.PackageManager;
 import android.os.*;
 import java.util.List;
 
-// All HID state and callbacks live on the main thread, independent of the activity.
+// The main thread owns input state. The writer only sees immutable report snapshots.
 public final class HidService extends Service implements BluetoothProfile.ServiceListener {
+    private final HandlerThread thread=new HandlerThread("BlueMap-HID",android.os.Process.THREAD_PRIORITY_DISPLAY);
+    private Handler writer;
+    HidOutbox outbox;
+    private void closeWriter(){
+        if(outbox!=null){outbox.close();outbox=null;}
+    }
     final Reports r=new Reports();
     private BluetoothAdapter adapter;
     private BluetoothHidDevice hid;
@@ -26,6 +32,7 @@ public final class HidService extends Service implements BluetoothProfile.Servic
     @Override public IBinder onBind(Intent intent){return binder;}
     @Override public void onCreate(){
         super.onCreate();
+        thread.start();writer=new Handler(thread.getLooper());
         adapter=getSystemService(BluetoothManager.class).getAdapter();
         NotificationChannel channel=new NotificationChannel(CHANNEL,"Bluetooth 연결",NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
@@ -62,6 +69,7 @@ public final class HidService extends Service implements BluetoothProfile.Servic
     }
     private final Runnable timeout=()->{if(host==null)disconnect();};
     private void endSession(){
+        closeWriter();
         main.removeCallbacks(timeout);
         if(foreground){foreground=false;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
     }
@@ -75,11 +83,22 @@ public final class HidService extends Service implements BluetoothProfile.Servic
     }
     void disconnect(){
         BluetoothDevice d=host!=null?host:pending;
+        closeWriter();
         release();host=pending=null;
-        if(d!=null&&hid!=null&&allowed())hid.disconnect(d);
+        BluetoothHidDevice link=hid;
+        if(d!=null&&link!=null&&allowed())writer.post(()->{
+            Reports neutral=new Reports();
+            try{
+                link.sendReport(d,1,neutral.keyboard());
+                link.sendReport(d,2,neutral.pointer(0,0,0,0));
+                link.sendReport(d,3,neutral.pad);
+                link.disconnect(d);
+            }catch(SecurityException|IllegalStateException ignored){}
+        });
         endSession();show("태블릿 선택");
     }
     void release(){
+        if(outbox!=null)outbox.clear();
         if(screen!=null)screen.clearInput();
         r.reset();
         send(1,r.keyboard());send(2,r.pointer(0,0,0,0));send(3,r.pad);
@@ -112,6 +131,7 @@ public final class HidService extends Service implements BluetoothProfile.Servic
         hid=null;host=pending=null;endSession();binding=ready=registering=false;release();show("연결 끊김 · 재시도");
     }
     @Override public void onDestroy(){
+        closeWriter();thread.quitSafely();
         destroyed=true;screen=null;main.removeCallbacks(timeout);
         if(hid!=null){
             if(allowed()&&(ready||registering))hid.unregisterApp();
@@ -150,14 +170,22 @@ public final class HidService extends Service implements BluetoothProfile.Servic
         if(!foreground&&(screen==null||!screen.active)){hid.disconnect(d);return;}
         main.removeCallbacks(timeout);pending=null;
         if(!keepAlive(d.getName()+" · 연결됨")){hid.disconnect(d);endSession();return;}
+        closeWriter();
+        BluetoothHidDevice link=hid;
+        outbox=new HidOutbox(task->writer.post(task),(id,bytes)->{
+            try{
+                if(link.sendReport(d,id,bytes))return true;
+            }catch(SecurityException|IllegalStateException ignored){}
+            long now=SystemClock.elapsedRealtime();
+            if(now-lastFailure>2000){
+                lastFailure=now;
+                main.post(()->{if(d.equals(host)&&hid==link)show("전송 실패 · 연결 확인");});
+            }
+            return false;
+        });
         host=d;release();show(d.getName()+" · 연결됨");
     }
     boolean send(int id,byte[] data){
-        if(host==null||hid==null||!allowed())return false;
-        if(hid.sendReport(host,id,data))return true;
-        if(SystemClock.elapsedRealtime()-lastFailure>2000){
-            show("전송 실패 · 연결 확인");lastFailure=SystemClock.elapsedRealtime();
-        }
-        return false;
+        return outbox!=null&&outbox.offer(id,data);
     }
 }

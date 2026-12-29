@@ -49,6 +49,11 @@ public final class Game extends Activity implements ServiceConnection {
         status.setTextSize(12);
         status.setPadding(28,14,28,14);
         status.setOnClickListener(v->devices());
+        status.setOnLongClickListener(v->{
+            String info=service!=null&&service.outbox!=null?service.outbox.stats():"태블릿을 먼저 연결하세요.";
+            new AlertDialog.Builder(this).setTitle("입력 지연 측정").setMessage(info).setPositiveButton("확인",null).show();
+            return true;
+        });
         root.addView(status,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
         overlay=new RemoteInputOverlay(this,root,this::key,this::release);
         root.overlay=overlay;
@@ -144,6 +149,8 @@ public final class Game extends Activity implements ServiceConnection {
         return true;
     }
     @Override public boolean dispatchTouchEvent(MotionEvent e){
+        if(service!=null&&service.outbox!=null)
+            service.outbox.touchTime.add((SystemClock.uptimeMillis()-e.getEventTime())*1000000L);
         if(overlay!=null){overlay.observeGlideTouch(e);if(overlay.handleEditTouch(e))return true;}
         return super.dispatchTouchEvent(e);
     }

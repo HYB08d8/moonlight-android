@@ -44,9 +44,10 @@ jobs:
 
       - name: Verify HID report state and descriptor sizes
         run: |
-          javac -d "$RUNNER_TEMP" app/src/main/java/com/limelight/Reports.java tests/ReportTest.java app/src/main/java/com/limelight/TrackMotion.java tests/TrackMotionTest.java
+          javac -d "$RUNNER_TEMP" app/src/main/java/com/limelight/Reports.java tests/ReportTest.java app/src/main/java/com/limelight/TrackMotion.java tests/TrackMotionTest.java app/src/main/java/com/limelight/HidOutbox.java tests/OutboxTest.java
           java -ea -cp "$RUNNER_TEMP" com.limelight.ReportTest
           java -ea -cp "$RUNNER_TEMP" com.limelight.TrackMotionTest
+          java -ea -cp "$RUNNER_TEMP" com.limelight.OutboxTest
 
       - name: Build and check
         run: ./gradlew assembleRelease --stacktrace

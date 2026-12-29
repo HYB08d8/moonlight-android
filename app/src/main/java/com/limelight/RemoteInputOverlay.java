@@ -1552,7 +1552,7 @@ final class RemoteInputOverlay {
             int w=(int)(rw/WHEEL_DELTA)*WHEEL_DELTA,hw=(int)(rhw/WHEEL_DELTA)*WHEEL_DELTA;
             rx-=dx;ry-=dy;rw-=w;rhw-=hw;
             game.sendOverlayMotion(dx,dy,w,hw);
-            postDelayed(this,16);
+            postDelayed(this,8);
         }};
         Joystick(Shortcut model){
             super(game);this.model=model;setClickable(true);setFocusable(false);setContentDescription(model.caption());
