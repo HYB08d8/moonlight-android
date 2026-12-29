@@ -90,6 +90,7 @@ jobs:
             grep -Fq 'certificate SHA-256 digest: dc2286820c69f4cb6d19fe52b2a6f93ee888d12f50c4d7ce7de8716b8aae5627' <<< "$cert"
             aapt="$(dirname "$signer")/aapt"
             badging="$("$aapt" dump badging "$output")"
+            echo "$badging"
             grep -Fq "package: name='io.github.hyb08d8.bluemap'" <<< "$badging"
             grep -Fq "application-label:'BlueMap'" <<< "$badging"
             if grep -q "^application-debuggable" <<< "$badging"; then
