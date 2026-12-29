@@ -158,42 +158,42 @@ public final class Game extends Activity implements ServiceConnection {
     private final Track trackInput=new Track();
     private final class Track implements View.OnTouchListener {
         private int owner=MotionEvent.INVALID_POINTER_ID;
-        private float x,y;
-        private boolean tap;
-        private long pressedAt;
-        void cancel(){owner=MotionEvent.INVALID_POINTER_ID;tap=false;}
+        private final TrackMotion motion=new TrackMotion();
+        void cancel(){owner=MotionEvent.INVALID_POINTER_ID;motion.cancelTap();}
+
+        private void move(MotionEvent e,int index){
+            // Historical samples can cross the click boundary and return in one frame.
+            for(int i=0;motion.tapEligible&&i<e.getHistorySize();i++)
+                motion.checkDistance(e.getHistoricalX(index,i),e.getHistoricalY(index,i));
+            motion.move(e.getX(index),e.getY(index));
+            if(motion.dx!=0||motion.dy!=0)sendOverlayMotion(motion.dx,motion.dy,0,0);
+        }
 
         @Override public boolean onTouch(View v,MotionEvent e){
-            int action=e.getActionMasked();
-            switch(action){
+            switch(e.getActionMasked()){
                 case MotionEvent.ACTION_DOWN:
                     owner=e.getPointerId(0);
-                    x=e.getX(0);y=e.getY(0);
-                    pressedAt=e.getEventTime();
-                    tap=true;
+                    motion.begin(e.getX(0),e.getY(0),e.getEventTime(),
+                            ViewConfiguration.get(Game.this).getScaledTouchSlop());
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
-                    // Suppress accidental clicks without changing the movement origin.
-                    tap=false;
+                    motion.cancelTap();
                     break;
                 case MotionEvent.ACTION_MOVE:
                     if(owner==MotionEvent.INVALID_POINTER_ID)break;
                     int index=e.findPointerIndex(owner);
                     if(index<0){cancel();break;}
-                    int dx=(int)(e.getX(index)-x),dy=(int)(e.getY(index)-y);
-                    if(tap&&Math.hypot(dx,dy)<ViewConfiguration.get(Game.this).getScaledTouchSlop())break;
-                    tap=false;
-                    if(dx!=0||dy!=0)sendOverlayMotion(dx,dy,0,0);
-                    x+=dx;y+=dy;
+                    move(e,index);
                     break;
                 case MotionEvent.ACTION_POINTER_UP:
-                    // Never transfer control to a finger already resting on the pad.
                     if(e.getPointerId(e.getActionIndex())==owner)cancel();
                     break;
                 case MotionEvent.ACTION_UP:
-                    if(tap&&e.getPointerId(0)==owner&&e.getEventTime()-pressedAt<300
-                            &&((r.mouse|r.volume)&1)==0){
-                        key(-11,true);key(-11,false);
+                    if(e.getPointerId(0)==owner){
+                        move(e,0);
+                        if(motion.clickAt(e.getEventTime())&&((r.mouse|r.volume)&1)==0){
+                            key(-11,true);key(-11,false);
+                        }
                     }
                     cancel();
                     break;
